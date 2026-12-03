@@ -207,10 +207,14 @@ dependencies = [
 dev = [
     { name = "aioresponses" },
     { name = "mypy" },
+    { name = "pqcrypto" },
     { name = "pytest" },
     { name = "pytest-asyncio" },
     { name = "pytest-cov" },
     { name = "ruff" },
+]
+slh-dsa-sha2-128s = [
+    { name = "pqcrypto" },
 ]
 
 [package.metadata]
@@ -220,13 +224,15 @@ requires-dist = [
     { name = "bip-utils", specifier = ">=2.12.3,<3" },
     { name = "cryptography", specifier = ">=50.0.2,<51" },
     { name = "mypy", marker = "extra == 'dev'", specifier = ">=2.4.1" },
+    { name = "pqcrypto", marker = "extra == 'dev'", specifier = ">=1.0.0,<2" },
+    { name = "pqcrypto", marker = "extra == 'slh-dsa-sha2-128s'", specifier = ">=1.0.0,<2" },
     { name = "pynacl", specifier = ">=1.6.2,<2" },
     { name = "pytest", marker = "extra == 'dev'", specifier = ">=9.2.0,<10" },
     { name = "pytest-asyncio", marker = "extra == 'dev'", specifier = ">=1.5.0,<2" },
     { name = "pytest-cov", marker = "extra == 'dev'", specifier = ">=7.1.0,<8" },
     { name = "ruff", marker = "extra == 'dev'", specifier = ">=0.17.6" },
 ]
-provides-extras = ["dev"]
+provides-extras = ["slh-dsa-sha2-128s", "dev"]
 
 [[package]]
 name = "ast-serialize"
@@ -1407,6 +1413,21 @@ source = { registry = "https://pypi.org/simple" }
 sdist = { url = "https://files.pythonhosted.org/packages/bf/db/7fc19e6f2dc92a966727031389fc2e08b558f0f25eb7403c1119ad4713cd/pluggy-1.7.0.tar.gz", hash = "sha256:d1eaa46ebb595891b860ab086b4d09c8588af65ebd4361b8e8f4bb8920b90ba8", size = 123304, upload-time = "2026-10-15T09:50:58.343Z" }
 wheels = [
     { url = "https://files.pythonhosted.org/packages/40/9e/2b38731e0fc536806f16490e1a12d7f0dc2a1235aa8cc07bcc75416a7daa/pluggy-1.7.0-py3-none-any.whl", hash = "sha256:7dd7b0d8832ba3cb632c306926ded123429211b83641b35dc5c41ad2d34f9bec", size = 27082, upload-time = "2026-10-15T09:50:56.808Z" },
+]
+
+[[package]]
+name = "pqcrypto"
+version = "1.0.0"
+source = { registry = "https://pypi.org/simple" }
+sdist = { url = "https://files.pythonhosted.org/packages/5b/10/e835821a6c5df73b196b27812bd5f1562df8f675acab6ad5232b8c28916d/pqcrypto-1.0.0.tar.gz", hash = "sha256:b41e6cba972e010d5f3674d8a52bc75d8742e1e5d063b57ba172127cf3ef9c40", size = 19810, upload-time = "2026-08-15T09:20:56.725Z" }
+wheels = [
+    { url = "https://files.pythonhosted.org/packages/d5/61/bdddb98d0d19c8177c4bcb4e9a75762ee81b7518eef9f69f0b5018873101/pqcrypto-1.0.0-cp39-abi3-macosx_10_12_x86_64.whl", hash = "sha256:3c0aa8346222631418e7caac040a53cc1f5245553d3275ce1d8403cfe8dd9fb4", size = 797628, upload-time = "2026-08-15T09:20:46.427Z" },
+    { url = "https://files.pythonhosted.org/packages/50/f2/790da887e9167e4bc3d41e470c7ad1cd90df90c66e2da8b3d11f284c37f0/pqcrypto-1.0.0-cp39-abi3-macosx_11_0_arm64.whl", hash = "sha256:ccc13a4443a499d70aa9d29ce899e8782d4a5e57b79baa92fa13ea33512533c7", size = 831126, upload-time = "2026-08-15T09:20:48.119Z" },
+    { url = "https://files.pythonhosted.org/packages/e9/92/0876f27be9289cdf87bcef5dbcbc42d89eacfd6ecb99f23928ef3a21a700/pqcrypto-1.0.0-cp39-abi3-manylinux_2_34_aarch64.whl", hash = "sha256:71b199d6460a646071cdb505e6acca8c9a050c3252bba023b8065b9518dce9c9", size = 871279, upload-time = "2026-08-15T09:20:49.676Z" },
+    { url = "https://files.pythonhosted.org/packages/c6/c2/965a137eef8d95f9cf25c3dbe935540cff303c272ee045dc9f110bd206d8/pqcrypto-1.0.0-cp39-abi3-manylinux_2_34_x86_64.whl", hash = "sha256:7068532dbc1225a9d668d59940bd96dc13f40175a757b2e31c69aa697781f4d0", size = 857916, upload-time = "2026-08-15T09:20:51.128Z" },
+    { url = "https://files.pythonhosted.org/packages/8d/c8/fd11c1e4ebbc019274843f170e23907553fd8b9a30c9c33b2cc02fcf3a60/pqcrypto-1.0.0-cp39-abi3-musllinux_1_2_aarch64.whl", hash = "sha256:f8c29900937b84ce18943694acb7276af36e2c52e1673debe02ecf9494472a35", size = 1048213, upload-time = "2026-08-15T09:20:52.518Z" },
+    { url = "https://files.pythonhosted.org/packages/b8/22/48c29acd771fa55b26e20b66df194a6a63166cf4b5cffba7c4d59ffc66b0/pqcrypto-1.0.0-cp39-abi3-musllinux_1_2_x86_64.whl", hash = "sha256:9160e59a8b9a860ea960a0b2fb8b479ee2d56f3c062c4be3f86ce346807443dd", size = 1055485, upload-time = "2026-08-15T09:20:53.964Z" },
+    { url = "https://files.pythonhosted.org/packages/9b/fe/f6fb3cdf26345882c408d0d9302e0a2be8084ba1cb67710318b3be0ebf76/pqcrypto-1.0.0-cp39-abi3-win_amd64.whl", hash = "sha256:d65d0fdbd2bfcfd80193d1d499142e63dd8ea6a072e1dc68b1b36fd49f9fdc8f", size = 756867, upload-time = "2026-08-15T09:20:55.476Z" },
 ]
 
 [[package]]
