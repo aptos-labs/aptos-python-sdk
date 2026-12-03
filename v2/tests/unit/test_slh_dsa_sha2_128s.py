@@ -339,10 +339,20 @@ class TestHdDerivation:
             SlhDsaSha2128sPrivateKey.from_derivation_path_inner("m/0", self.SEED)
 
     def test_invalid_path_rejected(self):
-        with pytest.raises(InvalidKeyError):
-            SlhDsaSha2128sPrivateKey.from_derivation_path_inner("x/0'", self.SEED)
-        with pytest.raises(InvalidKeyError):
-            SlhDsaSha2128sPrivateKey.from_derivation_path_inner("m/x'", self.SEED)
+        bad_paths = [
+            "x/0'",
+            "m/x'",
+            "m/-1'",
+            "m/+1'",
+            "m/'",
+            "m/ 1'",
+            "m/1_0'",
+            "m/\u0661'",
+            f"m/{0x80000000}'",
+        ]
+        for bad_path in bad_paths:
+            with pytest.raises(InvalidKeyError):
+                SlhDsaSha2128sPrivateKey.from_derivation_path_inner(bad_path, self.SEED)
 
     def test_from_derivation_path_mnemonic(self):
         from aptos_sdk_v2.crypto.mnemonic import generate_mnemonic
@@ -351,6 +361,59 @@ class TestHdDerivation:
         a = SlhDsaSha2128sPrivateKey.from_derivation_path("m/44'/637'/0'/0'/0'", phrase)
         b = SlhDsaSha2128sPrivateKey.from_derivation_path("m/44'/637'/0'/0'/0'", phrase)
         assert a == b
+
+    def test_from_derivation_path_rejects_invalid_mnemonic(self):
+        from aptos_sdk_v2.errors import InvalidMnemonicError
+
+        with pytest.raises(InvalidMnemonicError):
+            SlhDsaSha2128sPrivateKey.from_derivation_path(
+                "m/44'/637'/0'/0'/0'", "not a valid mnemonic phrase"
+            )
+
+    def test_from_derivation_path_nfkd_normalization(self):
+        import unicodedata
+
+        french_mnemonic = (
+            "abrasif agr\xe9able d\xe9dale abusif appuyer indexer "
+            "acompte bolide abrasif agr\xe9able d\xe9dale achat"
+        )
+        nfc = unicodedata.normalize("NFC", french_mnemonic)
+        nfd = unicodedata.normalize("NFD", french_mnemonic)
+        assert nfc != nfd
+        k_nfc = SlhDsaSha2128sPrivateKey.from_derivation_path("m/44'/637'/0'/0'/0'", nfc)
+        k_nfd = SlhDsaSha2128sPrivateKey.from_derivation_path("m/44'/637'/0'/0'/0'", nfd)
+        assert k_nfc == k_nfd
+
+    @pytest.mark.parametrize(
+        "bad_path",
+        [
+            "m",
+            "m/0'",
+            "m/44'/637'/0'/0'",
+            "m/44'/637'/0'/0'/0'/0'",
+            "m/44'/638'/0'/0'/0'",
+            "m/45'/637'/0'/0'/0'",
+            "m/44'/637'/0'/0'/0",
+            "m/44/637'/0'/0'/0'",
+            "m/44'/637'/-1'/0'/0'",
+            "m/44'/637'/+1'/0'/0'",
+            "m/44'/637'/0'/-1'/0'",
+            "m/44'/637'/0'/+1'/0'",
+            "m/44'/637'/0'/0'/-1'",
+            "m/44'/637'/0'/0'/+1'",
+            f"m/44'/637'/{0x80000000}'/0'/0'",
+            "m/44'/637'/x'/0'/0'",
+        ],
+    )
+    def test_from_derivation_path_enforces_aptos_hardened_bip44(self, bad_path):
+        from aptos_sdk_v2.crypto.mnemonic import derive_slh_dsa_sha2_128s_private_key
+        from aptos_sdk_v2.errors import InvalidMnemonicError
+
+        phrase = "shoot island position soft burden budget tooth cruel issue economy destroy above"
+        with pytest.raises(InvalidKeyError):
+            SlhDsaSha2128sPrivateKey.from_derivation_path(bad_path, phrase)
+        with pytest.raises(InvalidMnemonicError):
+            derive_slh_dsa_sha2_128s_private_key(phrase, bad_path)
 
 
 class TestSingleKeyWrappers:
@@ -571,6 +634,97 @@ class TestMultiSignerFlows:
         assert restored.verify()
 
 
+class TestCrossSdkFixture:
+    """Shared cross-SDK test vectors committed identically across all five SDK repos."""
+
+    @staticmethod
+    def _load_fixture() -> dict:
+        import json
+        from pathlib import Path
+
+        fixture_path = (
+            Path(__file__).resolve().parents[1] / "fixtures" / "slh_dsa_sha2_128s_vectors.json"
+        )
+        return json.loads(fixture_path.read_text(encoding="utf-8"))
+
+    def test_wire_constants(self):
+        from aptos_sdk_v2.crypto.single_key import AnyPublicKeyVariant, AnySignatureVariant
+        from aptos_sdk_v2.types.account_address import AuthKeyScheme
+
+        fixture = self._load_fixture()
+        assert fixture["scheme"] == "slh-dsa-sha2-128s"
+        assert fixture["any_public_key_variant"] == AnyPublicKeyVariant.SLH_DSA_SHA2_128S == 5
+        assert fixture["any_signature_variant"] == AnySignatureVariant.SLH_DSA_SHA2_128S == 4
+        assert fixture["single_key_scheme"] == int.from_bytes(AuthKeyScheme.SINGLE_KEY, "big") == 2
+
+    def test_seed_vector(self):
+        from aptos_sdk_v2 import Account
+        from aptos_sdk_v2.crypto.authentication_key import AuthenticationKey
+        from aptos_sdk_v2.crypto.single_key import AnyPublicKey
+
+        vec = self._load_fixture()["seed_vector"]
+        priv = SlhDsaSha2128sPrivateKey(bytes.fromhex(vec["seed_hex"]))
+        assert priv.aip80() == vec["aip80_private_key"]
+        assert SlhDsaSha2128sPrivateKey.from_str(vec["aip80_private_key"], strict=True) == priv
+
+        pub = priv.public_key()
+        assert pub.to_crypto_bytes().hex() == vec["public_key_hex"]
+
+        ser = Serializer()
+        AnyPublicKey(pub).serialize(ser)
+        assert ser.output().hex() == vec["bcs_any_public_key_hex"]
+
+        auth_key = AuthenticationKey.from_public_key(pub)
+        assert auth_key.hex() == f"0x{vec['auth_key_hex']}"
+        assert str(auth_key.account_address()) == vec["address"]
+        assert str(Account.from_private_key(priv).address) == vec["address"]
+
+    def test_mnemonic_vector(self):
+        from aptos_sdk_v2 import Account
+        from aptos_sdk_v2.crypto.authentication_key import AuthenticationKey
+        from aptos_sdk_v2.crypto.mnemonic import derive_slh_dsa_sha2_128s_private_key
+        from aptos_sdk_v2.crypto.single_key import AnyPublicKey
+
+        vec = self._load_fixture()["mnemonic_vector"]
+        priv = SlhDsaSha2128sPrivateKey.from_derivation_path(vec["path"], vec["mnemonic"])
+        assert priv == derive_slh_dsa_sha2_128s_private_key(vec["mnemonic"], vec["path"])
+        assert priv.hex() == f"0x{vec['seed_hex']}"
+
+        pub = priv.public_key()
+        assert pub.to_crypto_bytes().hex() == vec["public_key_hex"]
+
+        ser = Serializer()
+        AnyPublicKey(pub).serialize(ser)
+        assert ser.output().hex() == vec["bcs_any_public_key_hex"]
+
+        auth_key = AuthenticationKey.from_public_key(pub)
+        assert auth_key.hex() == f"0x{vec['auth_key_hex']}"
+        assert str(auth_key.account_address()) == vec["address"]
+
+        account = Account.from_mnemonic(vec["mnemonic"], vec["path"], slh_dsa_sha2_128s=True)
+        assert account.private_key == priv
+        assert str(account.address) == vec["address"]
+
+    def test_signature_vector(self):
+        import hashlib
+
+        vec = self._load_fixture()["signature_vector"]
+        message = vec["message_utf8"].encode("utf-8")
+        assert message.hex() == vec["message_hex"]
+
+        sig_bytes = bytes.fromhex(vec["deterministic_signature_hex"])
+        assert hashlib.sha256(sig_bytes).hexdigest() == vec["deterministic_signature_sha256_hex"]
+
+        pub = SlhDsaSha2128sPublicKey.from_str(vec["public_key_hex"])
+        sig = SlhDsaSha2128sSignature(sig_bytes)
+        assert pub.verify(message, sig)
+        assert not pub.verify(b"wrong message", sig)
+        from aptos_sdk_v2.crypto.ed25519 import Ed25519PrivateKey
+
+        ed_sig = Ed25519PrivateKey.generate().sign(message)
+        assert not pub.verify(message, ed_sig)
+
+
 class TestOptionalBackend:
     def test_sign_without_pqcrypto_raises_actionable_error(self, monkeypatch):
         import sys
@@ -578,5 +732,17 @@ class TestOptionalBackend:
         monkeypatch.setitem(sys.modules, "pqcrypto", None)
         monkeypatch.setitem(sys.modules, "pqcrypto.sign", None)
         key = SlhDsaSha2128sPrivateKey(FIXED_SEEDS)
-        with pytest.raises(ImportError, match="pqcrypto"):
+        with pytest.raises(ImportError, match=r"aptos-sdk-v2\[slh-dsa-sha2-128s\]"):
+            key.sign(b"hello aptos")
+
+    def test_sign_without_pqcrypto_root_package_error_text(self, monkeypatch):
+        import sys
+
+        from aptos_sdk_v2.crypto import slh_dsa_sha2_128s as slh_mod
+
+        monkeypatch.setitem(sys.modules, "pqcrypto", None)
+        monkeypatch.setitem(sys.modules, "pqcrypto.sign", None)
+        monkeypatch.setattr(slh_mod, "__name__", "aptos_sdk.v2.crypto.slh_dsa_sha2_128s")
+        key = SlhDsaSha2128sPrivateKey(FIXED_SEEDS)
+        with pytest.raises(ImportError, match=r"aptos-sdk\[slh-dsa-sha2-128s\]"):
             key.sign(b"hello aptos")

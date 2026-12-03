@@ -11,10 +11,12 @@ Implements the post-quantum scheme added by AIP-137, matching
 
 Signing and verification are delegated to the optional ``pqcrypto``
 dependency (PQClean-backed C bindings, abi3 wheels). Install it with
-``pip install "aptos-sdk-v2[slh-dsa-sha2-128s]"``. Key handling, BCS
-(de)serialization, address derivation, and deriving the public key from
-the 48-byte seed value only use the standard library, so this module can
-be imported (and on-chain data decoded) without ``pqcrypto`` installed.
+``pip install "aptos-sdk[slh-dsa-sha2-128s]"`` (or
+``pip install "aptos-sdk-v2[slh-dsa-sha2-128s]"`` for the standalone v2
+package). Key handling, BCS (de)serialization, address derivation, and
+deriving the public key from the 48-byte seed value only use core SDK
+dependencies, so this module can be imported (and on-chain data decoded)
+without ``pqcrypto`` installed.
 """
 
 from __future__ import annotations
@@ -24,8 +26,10 @@ import hmac
 import secrets
 from typing import Any
 
+from bip_utils import Bip39MnemonicValidator, Bip39SeedGenerator
+
 from ..bcs import Deserializer, Serializer
-from ..errors import InvalidKeyError, InvalidSignatureError
+from ..errors import InvalidKeyError, InvalidMnemonicError, InvalidSignatureError
 from .keys import PrivateKey as PrivateKeyBase
 from .keys import PrivateKeyVariant, parse_hex_input
 from .keys import PublicKey as PublicKeyBase
@@ -50,10 +54,11 @@ def _load_pqcrypto() -> Any:
     try:
         from pqcrypto.sign import slh_dsa_sha2_128s
     except ImportError as exc:
+        pkg = "aptos-sdk" if __name__.startswith("aptos_sdk.") else "aptos-sdk-v2"
         raise ImportError(
             "SLH-DSA-SHA2-128s signing/verification requires the optional "
             "'pqcrypto' dependency. Install it with: "
-            'pip install "aptos-sdk-v2[slh-dsa-sha2-128s]"'
+            f'pip install "{pkg}[slh-dsa-sha2-128s]"'
         ) from exc
     return slh_dsa_sha2_128s
 
@@ -114,6 +119,30 @@ def _hmac_sha512(key: bytes, data: bytes) -> tuple[bytes, bytes]:
     return digest[:32], digest[32:]
 
 
+def _parse_hardened_index(segment: str, path: str) -> int:
+    if not segment.endswith("'"):
+        raise InvalidKeyError(
+            f"Invalid derivation path {path}: SLH-DSA-SHA2-128s supports hardened derivation only"
+        )
+    digits = segment[:-1]
+    if not digits or not digits.isascii() or not digits.isdigit():
+        raise InvalidKeyError(f"Invalid derivation path {path}")
+    index = int(digits)
+    if index >= _HARDENED_OFFSET:
+        raise InvalidKeyError(f"Invalid derivation path {path}")
+    return index
+
+
+def _validate_aptos_derivation_path(path: str) -> None:
+    parts = path.split("/")
+    if len(parts) != 6 or parts[0] != "m" or parts[1] != "44'" or parts[2] != "637'":
+        raise InvalidKeyError(
+            f"Invalid derivation path {path}: expected hardened BIP-44 format m/44'/637'/a'/c'/i'"
+        )
+    for segment in parts[3:]:
+        _parse_hardened_index(segment, path)
+
+
 class SlhDsaSha2128sPrivateKey(PrivateKeyBase):
     """SLH-DSA-SHA2-128s private key (48-byte three-seeds representation)."""
 
@@ -134,7 +163,7 @@ class SlhDsaSha2128sPrivateKey(PrivateKeyBase):
     def __eq__(self, other: object) -> bool:
         if not isinstance(other, SlhDsaSha2128sPrivateKey):
             return NotImplemented
-        return self._three_seeds == other._three_seeds
+        return hmac.compare_digest(self._three_seeds, other._three_seeds)
 
     def _variant(self) -> PrivateKeyVariant:
         return PrivateKeyVariant.SLH_DSA_SHA2_128S
@@ -176,15 +205,7 @@ class SlhDsaSha2128sPrivateKey(PrivateKeyBase):
             if len(parts) < 2 or parts[0] != "m":
                 raise InvalidKeyError(f"Invalid derivation path {path}")
             for segment in parts[1:]:
-                if not segment.endswith("'"):
-                    raise InvalidKeyError(
-                        f"Invalid derivation path {path}: "
-                        "SLH-DSA-SHA2-128s supports hardened derivation only"
-                    )
-                try:
-                    index = int(segment[:-1])
-                except ValueError as exc:
-                    raise InvalidKeyError(f"Invalid derivation path {path}") from exc
+                index = _parse_hardened_index(segment, path)
                 key, chain_code = _hmac_sha512(
                     chain_code, b"\x00" + key + (index + _HARDENED_OFFSET).to_bytes(4, "big")
                 )
@@ -192,9 +213,11 @@ class SlhDsaSha2128sPrivateKey(PrivateKeyBase):
 
     @classmethod
     def from_derivation_path(cls, path: str, mnemonic: str) -> SlhDsaSha2128sPrivateKey:
-        """Derive from a BIP-39 mnemonic phrase and a hardened derivation path."""
-        normalized = " ".join(mnemonic.strip().lower().split())
-        seed = hashlib.pbkdf2_hmac("sha512", normalized.encode(), b"mnemonic", 2048, dklen=64)
+        """Derive from a BIP-39 mnemonic phrase and a hardened Aptos BIP-44 path."""
+        if not Bip39MnemonicValidator().IsValid(mnemonic):
+            raise InvalidMnemonicError("Invalid mnemonic phrase")
+        _validate_aptos_derivation_path(path)
+        seed = Bip39SeedGenerator(mnemonic).Generate()
         return cls.from_derivation_path_inner(path, seed)
 
     def hex(self) -> str:
@@ -249,6 +272,8 @@ class SlhDsaSha2128sPublicKey(PublicKeyBase):
         return self._raw
 
     def verify(self, data: bytes, signature: SignatureBase) -> bool:
+        if not isinstance(signature, SlhDsaSha2128sSignature):
+            return False
         backend = _load_pqcrypto()
         try:
             backend.verify(self._raw, data, signature.data())

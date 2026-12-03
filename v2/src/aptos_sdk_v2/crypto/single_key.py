@@ -13,14 +13,15 @@ from .slh_dsa_sha2_128s import SlhDsaSha2128sPublicKey, SlhDsaSha2128sSignature
 class AnyPublicKeyVariant:
     ED25519 = 0
     SECP256K1 = 1
-    # Variant 2 (Keyless) and 3 are reserved for schemes not implemented here.
+    # Variants 2 (Secp256r1), 3 (Keyless), and 4 (FederatedKeyless) are reserved
+    # for schemes not implemented here.
     SLH_DSA_SHA2_128S = 5
 
 
 class AnySignatureVariant:
     ED25519 = 0
     SECP256K1 = 1
-    # Variant 3 (Keyless) is reserved for a scheme not implemented here.
+    # Variants 2 (WebAuthn) and 3 (Keyless) are reserved for schemes not implemented here.
     SLH_DSA_SHA2_128S = 4
 
 
