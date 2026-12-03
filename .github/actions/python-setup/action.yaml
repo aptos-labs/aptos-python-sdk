@@ -28,7 +28,7 @@ runs:
         cache-dependency-glob: "**/uv.lock"
 
     - name: Setup AikidoSec Safe Chain
-      uses: aptos-labs/actions/aikidosec-safe-chain@528ef7ad9427a8c0720ea3eea790a9190d6e377d
+      uses: aptos-labs/actions/aikidosec-safe-chain@53ff9f0ecf50c69a666dbcdfabccfb890e656e53 # main
 
     - name: Install project
       if: inputs.pyproject_directory != ''
