@@ -11,6 +11,7 @@ All notable changes to the Aptos Python SDK will be captured in this file. This 
 
 ### Changed
 
+- `aptos_sdk.v2` BCS deserialization now rejects non-canonical (non-minimal) ULEB128 encodings, e.g. `0x80 0x00` for zero, matching the Rust `bcs` crate; such bytes could never come from a canonical encoder or be accepted on-chain.
 - SLH-DSA-SHA2-128s (`aptos_sdk.v2`): pin the optional backend to `pqcrypto>=1.0.0,<1.1`, correct the module docs (`pqcrypto` 1.x is a Rust/PyO3 extension built on `backbone-sphincs`, not PQClean C bindings), document that signing is FIPS 205 hedged (randomized) because `pqcrypto` does not expose deterministic signing, and self-verify each produced signature against the derived public key (sub-millisecond) to catch a bad cached `PK.root` or backend fault.
 
 ### Added
