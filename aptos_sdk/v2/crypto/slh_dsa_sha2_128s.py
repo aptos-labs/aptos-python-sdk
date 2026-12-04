@@ -1,13 +1,14 @@
 """SLH-DSA-SHA2-128s (FIPS 205 / SPHINCS+) cryptography.
 
 Implements the post-quantum scheme added by AIP-137, matching
-``aptos-labs/aptos-ts-sdk`` PR #802:
+``aptos-labs/aptos-ts-sdk`` PR #802 and PR #1000:
 
 * public key: 32 bytes (``PK.seed || PK.root``)
 * private key: the 48-byte "three seeds" value (``SK.seed || SK.prf || PK.seed``);
   the 64-byte FIPS 205 secret key is ``three_seeds || PK.root``
 * signature: 7,856 bytes
 * ``AnyPublicKey`` variant 5 and ``AnySignature`` variant 4
+* mnemonic key derivation is deferred until finalized
 
 Signing and verification are delegated to the optional ``pqcrypto``
 dependency (PQClean-backed C bindings, abi3 wheels). Install it with
@@ -26,10 +27,8 @@ import hmac
 import secrets
 from typing import Any
 
-from bip_utils import Bip39MnemonicValidator, Bip39SeedGenerator
-
 from ..bcs import Deserializer, Serializer
-from ..errors import InvalidKeyError, InvalidMnemonicError, InvalidSignatureError
+from ..errors import InvalidKeyError, InvalidSignatureError
 from .keys import PrivateKey as PrivateKeyBase
 from .keys import PrivateKeyVariant, parse_hex_input
 from .keys import PublicKey as PublicKeyBase
@@ -40,7 +39,6 @@ _N = 16  # security parameter (bytes)
 _WOTS_LEN = 35  # len1 (32) + len2 (3) for w = 16
 _XMSS_HEIGHT = 9  # h / d = 63 / 7
 _TOP_LAYER = 6  # d - 1
-_HARDENED_OFFSET = 0x80000000
 
 # ADRS types (FIPS 205 section 4.2).
 _ADRS_WOTS_HASH = 0
@@ -114,40 +112,10 @@ def _derive_public_key_bytes(three_seeds: bytes) -> bytes:
     return pk_seed + _xmss_node(sk_seed, pk_seed, 0, _XMSS_HEIGHT)
 
 
-def _hmac_sha512(key: bytes, data: bytes) -> tuple[bytes, bytes]:
-    digest = hmac.new(key, data, hashlib.sha512).digest()
-    return digest[:32], digest[32:]
-
-
-def _parse_hardened_index(segment: str, path: str) -> int:
-    if not segment.endswith("'"):
-        raise InvalidKeyError(
-            f"Invalid derivation path {path}: SLH-DSA-SHA2-128s supports hardened derivation only"
-        )
-    digits = segment[:-1]
-    if not digits or not digits.isascii() or not digits.isdigit():
-        raise InvalidKeyError(f"Invalid derivation path {path}")
-    index = int(digits)
-    if index >= _HARDENED_OFFSET:
-        raise InvalidKeyError(f"Invalid derivation path {path}")
-    return index
-
-
-def _validate_aptos_derivation_path(path: str) -> None:
-    parts = path.split("/")
-    if len(parts) != 6 or parts[0] != "m" or parts[1] != "44'" or parts[2] != "637'":
-        raise InvalidKeyError(
-            f"Invalid derivation path {path}: expected hardened BIP-44 format m/44'/637'/a'/c'/i'"
-        )
-    for segment in parts[3:]:
-        _parse_hardened_index(segment, path)
-
-
 class SlhDsaSha2128sPrivateKey(PrivateKeyBase):
     """SLH-DSA-SHA2-128s private key (48-byte three-seeds representation)."""
 
     LENGTH = 48
-    SLIP_0010_SEED = "SLH-DSA-SHA2-128s seed"
     __slots__ = ("_public_key_bytes", "_secret_key", "_three_seeds")
 
     def __init__(self, three_seeds: bytes) -> None:
@@ -189,36 +157,6 @@ class SlhDsaSha2128sPrivateKey(PrivateKeyBase):
     def from_hex(cls, value: str | bytes, strict: bool | None = None) -> SlhDsaSha2128sPrivateKey:
         raw = parse_hex_input(value, PrivateKeyVariant.SLH_DSA_SHA2_128S, strict)
         return cls(raw)
-
-    @classmethod
-    def from_derivation_path_inner(cls, path: str, seed: bytes) -> SlhDsaSha2128sPrivateKey:
-        """Derive from a hardened SLIP-0010-style path and a raw seed.
-
-        Mirrors the TS SDK: the master key is
-        ``HMAC-SHA512("SLH-DSA-SHA2-128s seed", seed)`` and the 48-byte
-        private key is the final derived key (32 bytes) followed by the
-        first 16 bytes of the final chain code.
-        """
-        key, chain_code = _hmac_sha512(cls.SLIP_0010_SEED.encode(), seed)
-        if path != "m":
-            parts = path.split("/")
-            if len(parts) < 2 or parts[0] != "m":
-                raise InvalidKeyError(f"Invalid derivation path {path}")
-            for segment in parts[1:]:
-                index = _parse_hardened_index(segment, path)
-                key, chain_code = _hmac_sha512(
-                    chain_code, b"\x00" + key + (index + _HARDENED_OFFSET).to_bytes(4, "big")
-                )
-        return cls(key + chain_code[:_N])
-
-    @classmethod
-    def from_derivation_path(cls, path: str, mnemonic: str) -> SlhDsaSha2128sPrivateKey:
-        """Derive from a BIP-39 mnemonic phrase and a hardened Aptos BIP-44 path."""
-        if not Bip39MnemonicValidator().IsValid(mnemonic):
-            raise InvalidMnemonicError("Invalid mnemonic phrase")
-        _validate_aptos_derivation_path(path)
-        seed = Bip39SeedGenerator(mnemonic).Generate()
-        return cls.from_derivation_path_inner(path, seed)
 
     def hex(self) -> str:
         return f"0x{self._three_seeds.hex()}"

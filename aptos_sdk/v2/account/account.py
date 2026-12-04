@@ -9,7 +9,6 @@ from ..crypto.mnemonic import (
     DEFAULT_DERIVATION_PATH,
     derive_ed25519_private_key,
     derive_secp256k1_private_key,
-    derive_slh_dsa_sha2_128s_private_key,
 )
 from ..crypto.secp256k1 import Secp256k1PrivateKey
 from ..crypto.single_key import AnyPublicKey
@@ -69,18 +68,17 @@ class Account:
         path: str = DEFAULT_DERIVATION_PATH,
         *,
         secp256k1: bool = False,
-        slh_dsa_sha2_128s: bool = False,
     ) -> Account:
-        """Derive an account from a BIP-39 mnemonic phrase."""
-        if secp256k1 and slh_dsa_sha2_128s:
-            raise ValueError("Only one of secp256k1 / slh_dsa_sha2_128s may be selected")
-        key: PrivateKey
-        if slh_dsa_sha2_128s:
-            key = derive_slh_dsa_sha2_128s_private_key(phrase, path)
-        elif secp256k1:
-            key = derive_secp256k1_private_key(phrase, path)
-        else:
-            key = derive_ed25519_private_key(phrase, path)
+        """Derive an account from a BIP-39 mnemonic phrase.
+
+        Supports Ed25519 (default) and Secp256k1. Mnemonic key derivation for
+        SLH-DSA-SHA2-128s is not supported until the derivation scheme is finalized.
+        """
+        key: PrivateKey = (
+            derive_secp256k1_private_key(phrase, path)
+            if secp256k1
+            else derive_ed25519_private_key(phrase, path)
+        )
         return cls.from_private_key(key)
 
     @property

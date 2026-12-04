@@ -12,10 +12,9 @@ from bip_utils import (
     Bip44Coins,
 )
 
-from ..errors import InvalidKeyError, InvalidMnemonicError
+from ..errors import InvalidMnemonicError
 from .ed25519 import Ed25519PrivateKey
 from .secp256k1 import Secp256k1PrivateKey
-from .slh_dsa_sha2_128s import SlhDsaSha2128sPrivateKey
 
 # Aptos BIP-44 path: m/44'/637'/0'/0'/0'
 DEFAULT_DERIVATION_PATH = "m/44'/637'/0'/0'/0'"
@@ -122,19 +121,3 @@ def derive_secp256k1_private_key(
 
     raw_key = bip44_ctx.PrivateKey().Raw().ToBytes()
     return Secp256k1PrivateKey.from_hex(raw_key)
-
-
-def derive_slh_dsa_sha2_128s_private_key(
-    phrase: str,
-    path: str = DEFAULT_DERIVATION_PATH,
-) -> SlhDsaSha2128sPrivateKey:
-    """Derive an SLH-DSA-SHA2-128s private key from a mnemonic phrase.
-
-    Uses the custom, non-standard SLIP-0010 derivation from the TS SDK
-    (``"SLH-DSA-SHA2-128s seed"`` as the HMAC key): requires hardened BIP-44
-    format ``m/44'/637'/a'/c'/i'``.
-    """
-    try:
-        return SlhDsaSha2128sPrivateKey.from_derivation_path(path, phrase)
-    except InvalidKeyError as exc:
-        raise InvalidMnemonicError(str(exc)) from exc
