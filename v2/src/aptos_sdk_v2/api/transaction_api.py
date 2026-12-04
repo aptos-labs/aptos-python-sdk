@@ -7,6 +7,7 @@ import time
 from typing import Any
 
 from ..account.account import Account
+from ..account.multi_key_account import MultiKeyAccount
 from ..bcs import Serializer
 from ..config import AptosConfig
 from ..crypto.keys import PublicKey
@@ -104,9 +105,11 @@ class TransactionApi:
         url = f"{self._config.node_url}/transactions/simulate"
         return await self._client.post_bcs_for_simulation(url, ser.output())
 
-    def sign(self, raw_txn: RawTransaction, account: Account) -> SignedTransaction:
+    def sign(
+        self, raw_txn: RawTransaction, account: Account | MultiKeyAccount
+    ) -> SignedTransaction:
         """Sign a raw transaction (synchronous — no network call)."""
-        auth = raw_txn.sign(account.private_key)
+        auth = account.sign_transaction(raw_txn)
         return SignedTransaction(raw_txn, auth)
 
     async def submit(self, signed_txn: SignedTransaction) -> str:
@@ -139,13 +142,15 @@ class TransactionApi:
 
         raise TransactionTimeoutError(txn_hash)
 
-    async def sign_and_submit(self, raw_txn: RawTransaction, account: Account) -> str:
+    async def sign_and_submit(
+        self, raw_txn: RawTransaction, account: Account | MultiKeyAccount
+    ) -> str:
         """Sign and submit a transaction, returning the hash."""
         signed = self.sign(raw_txn, account)
         return await self.submit(signed)
 
     async def sign_submit_and_wait(
-        self, raw_txn: RawTransaction, account: Account
+        self, raw_txn: RawTransaction, account: Account | MultiKeyAccount
     ) -> dict[str, Any]:
         """Sign, submit, and wait for a transaction."""
         txn_hash = await self.sign_and_submit(raw_txn, account)

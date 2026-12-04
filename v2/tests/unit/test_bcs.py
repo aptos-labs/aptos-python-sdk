@@ -216,3 +216,47 @@ class TestProtocols:
 
         restored = TestAddr.from_bytes(raw)
         assert restored._addr == addr
+
+
+class TestUleb128Canonical:
+    """ULEB128 decoding matches the Rust ``bcs`` crate (canonical, fits in u32)."""
+
+    @pytest.mark.parametrize(
+        "data",
+        [b"\x80\x00", b"\x81\x00", b"\xc0\x00", b"\xff\x80\x00", b"\x80\x80\x80\x80\x00"],
+    )
+    def test_rejects_non_canonical(self, data):
+        from aptos_sdk_v2.errors import BcsDeserializationError
+
+        with pytest.raises(BcsDeserializationError, match="Non-canonical"):
+            Deserializer(data).uleb128()
+
+    @pytest.mark.parametrize(
+        "data", [b"\x80\x80\x80\x80\x10", b"\x80\x80\x80\x80\x80\x01", b"\xff" * 6]
+    )
+    def test_rejects_too_large(self, data):
+        from aptos_sdk_v2.errors import BcsDeserializationError
+
+        with pytest.raises(BcsDeserializationError, match="large"):
+            Deserializer(data).uleb128()
+
+    @pytest.mark.parametrize(
+        ("data", "value"),
+        [
+            (b"\x00", 0),
+            (b"\x7f", 127),
+            (b"\x80\x01", 128),
+            (b"\xb0\x3d", 7856),
+            (b"\xff\xff\xff\xff\x0f", 2**32 - 1),
+        ],
+    )
+    def test_accepts_canonical(self, data, value):
+        der = Deserializer(data)
+        assert der.uleb128() == value
+        assert der.remaining() == 0
+
+    def test_non_canonical_length_prefix_rejected(self):
+        from aptos_sdk_v2.errors import BcsDeserializationError
+
+        with pytest.raises(BcsDeserializationError):
+            Deserializer(b"\x81\x00\xaa").to_bytes()

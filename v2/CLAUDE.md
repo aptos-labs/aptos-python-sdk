@@ -20,7 +20,8 @@ src/aptos_sdk_v2/
 ├── errors.py                # Full exception hierarchy (AptosError base)
 ├── account/
 │   ├── __init__.py          # Re-exports Account
-│   └── account.py           # Account class — keypair + address, generate/from_mnemonic
+│   ├── account.py           # Account class — keypair + address, generate/from_mnemonic
+│   └── multi_key_account.py # MultiKeyAccount — K-of-N mixed-key signer (auth scheme 0x03)
 ├── api/
 │   ├── __init__.py          # Re-exports all API classes
 │   ├── account_api.py       # AccountApi — get_info, get_balance, get_resource(s), get_modules
@@ -41,11 +42,12 @@ src/aptos_sdk_v2/
 │   ├── ed25519.py           # Ed25519PrivateKey/PublicKey/Signature (PyNaCl)
 │   ├── keys.py              # Abstract PrivateKey/PublicKey/Signature + AIP-80 helpers
 │   ├── mnemonic.py          # BIP-39 generate/validate + BIP-44 key derivation
+│   ├── multi_key.py         # MultiKeyPublicKey/MultiKeySignature, bitmap, 64 KiB size guard
 │   ├── secp256k1.py         # Secp256k1PrivateKey/PublicKey/Signature (cryptography)
 │   └── single_key.py        # AnyPublicKey/AnySignature wrappers for non-Ed25519 keys
 ├── transactions/
 │   ├── __init__.py          # Re-exports all transaction types
-│   ├── authenticator.py     # Auth variants: Ed25519, SingleKey, MultiAgent, FeePayer, Authenticator
+│   ├── authenticator.py     # Auth variants: Ed25519, SingleKey, MultiKey, MultiAgent, FeePayer
 │   ├── payload.py           # EntryFunction, Script, ScriptArgument, TransactionPayload, etc.
 │   ├── raw_transaction.py   # RawTransaction, MultiAgentRawTransaction, FeePayerRawTransaction
 │   └── signed_transaction.py # SignedTransaction (raw_txn + authenticator)
@@ -111,7 +113,8 @@ AptosError
 │   └── ResourceNotFoundError(address, resource_type)
 ├── TransactionError
 │   ├── TransactionTimeoutError(txn_hash)
-│   └── TransactionFailedError(txn_hash, vm_status)
+│   ├── TransactionFailedError(txn_hash, vm_status)
+│   └── TransactionTooLargeError(size_lower_bound, max_size)
 ├── BcsError
 │   ├── BcsSerializationError
 │   └── BcsDeserializationError

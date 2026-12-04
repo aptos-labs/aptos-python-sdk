@@ -3,7 +3,8 @@
 Vectors:
 * The public-key / signature vector for the fixed 48-byte seed below was
   cross-verified against two independent FIPS 205 implementations
-  (``pqcrypto`` / PQClean and the pure-Python ``slh-dsa`` package) and matches
+  (``pqcrypto``, a Rust extension built on ``backbone-sphincs``, and the
+  pure-Python ``slh-dsa`` package) and matches
   the shared cross-SDK fixture (aptos-ts-sdk PR #802 / PR #1000):
   the signature was produced by ``slh-dsa`` and must verify here, and
   signatures produced here verify there.
@@ -204,7 +205,7 @@ class TestPrivateKey:
 
     def test_from_str_aip80(self):
         key = SlhDsaSha2128sPrivateKey.generate()
-        aip80 = str(key)
+        aip80 = key.aip80()
         assert aip80.startswith("slh-dsa-sha2-128s-priv-0x")
         restored = SlhDsaSha2128sPrivateKey.from_str(aip80, strict=True)
         assert key == restored
@@ -598,4 +599,192 @@ class TestOptionalBackend:
         monkeypatch.setattr(slh_mod, "__name__", "aptos_sdk.v2.crypto.slh_dsa_sha2_128s")
         key = SlhDsaSha2128sPrivateKey(FIXED_SEEDS)
         with pytest.raises(ImportError, match=r"aptos-sdk\[slh-dsa-sha2-128s\]"):
+            key.sign(b"hello aptos")
+
+
+class TestRedaction:
+    def test_private_key_str_and_repr_are_redacted(self):
+        key = SlhDsaSha2128sPrivateKey(FIXED_SEEDS)
+        secret = FIXED_SEEDS.hex()
+        for rendered in (str(key), repr(key), f"{key}", f"{key!r}", str([key])):
+            assert "SlhDsaSha2128sPrivateKey(<redacted>)" in rendered
+            assert secret not in rendered
+            assert "slh-dsa-sha2-128s-priv-" not in rendered
+        # The secret stays available through the explicit accessors.
+        assert key.aip80() == f"slh-dsa-sha2-128s-priv-0x{secret}"
+        assert key.hex() == f"0x{secret}"
+
+
+class TestStrictHexParsing:
+    @pytest.mark.parametrize(
+        "bad",
+        [
+            " 0x" + "aa" * 32,
+            "0x" + "aa" * 32 + " ",
+            "0x" + "aa" * 32 + "\n",
+            "0x" + "aa " * 32,
+            "0x" + "aa" * 31 + "a",  # odd length
+            "0x" + "zz" * 32,
+            "0x" + "aa" * 31 + "+1",
+            "0X" + "aa" * 32,
+            "",
+        ],
+    )
+    def test_public_key_from_str_rejects_bad_hex(self, bad):
+        with pytest.raises(InvalidKeyError):
+            SlhDsaSha2128sPublicKey.from_str(bad)
+
+    @pytest.mark.parametrize(
+        "bad",
+        [
+            " 0x" + "aa" * SlhDsaSha2128sSignature.LENGTH,
+            "0x" + "aa" * SlhDsaSha2128sSignature.LENGTH + "\t",
+            "0x" + "aa" * (SlhDsaSha2128sSignature.LENGTH - 1) + "a",
+            "0x" + "gg" * SlhDsaSha2128sSignature.LENGTH,
+        ],
+    )
+    def test_signature_from_str_rejects_bad_hex(self, bad):
+        with pytest.raises(InvalidSignatureError):
+            SlhDsaSha2128sSignature.from_str(bad)
+
+    @pytest.mark.parametrize(
+        "bad",
+        [
+            "slh-dsa-sha2-128s-priv-0x" + "aa" * 48 + " ",
+            "slh-dsa-sha2-128s-priv- 0x" + "aa" * 48,
+            "slh-dsa-sha2-128s-priv-0x" + "a" * 95,
+            " 0x" + "aa" * 48,
+            "0x" + "aa" * 47 + "zz",
+        ],
+    )
+    def test_private_key_from_str_rejects_bad_hex(self, bad):
+        with pytest.raises(InvalidKeyError):
+            SlhDsaSha2128sPrivateKey.from_str(bad, strict=False)
+
+    def test_errors_remain_value_errors_for_compatibility(self):
+        with pytest.raises(ValueError):
+            SlhDsaSha2128sPublicKey.from_str("not hex")
+        with pytest.raises(ValueError, match="AIP-80"):
+            SlhDsaSha2128sPrivateKey.from_str("0x" + "aa" * 48, strict=True)
+
+    def test_strict_rejects_raw_bytes(self):
+        with pytest.raises(InvalidKeyError, match="AIP-80"):
+            SlhDsaSha2128sPrivateKey.from_hex(FIXED_SEEDS, strict=True)
+        assert SlhDsaSha2128sPrivateKey.from_hex(FIXED_SEEDS) == SlhDsaSha2128sPrivateKey(
+            FIXED_SEEDS
+        )
+
+    def test_non_aip80_input_logs_recommendation_by_default(self, caplog):
+        with caplog.at_level("WARNING", logger="aptos_sdk_v2.crypto.keys"):
+            SlhDsaSha2128sPrivateKey.from_str("0x" + FIXED_SEEDS.hex())
+        assert any("AIP-80" in r.getMessage() for r in caplog.records)
+
+    def test_non_aip80_input_silent_when_strict_false(self, caplog):
+        with caplog.at_level("WARNING", logger="aptos_sdk_v2.crypto.keys"):
+            SlhDsaSha2128sPrivateKey.from_str("0x" + FIXED_SEEDS.hex(), strict=False)
+            SlhDsaSha2128sPrivateKey.from_str(
+                "slh-dsa-sha2-128s-priv-0x" + FIXED_SEEDS.hex(), strict=True
+            )
+        assert not caplog.records
+
+    def test_parse_hex_input_rejects_other_types(self):
+        from aptos_sdk_v2.crypto.keys import PrivateKeyVariant, hex_to_bytes, parse_hex_input
+
+        with pytest.raises(TypeError):
+            parse_hex_input(123, PrivateKeyVariant.SLH_DSA_SHA2_128S)  # type: ignore[arg-type]
+        with pytest.raises(InvalidKeyError):
+            hex_to_bytes(b"aa")  # type: ignore[arg-type]
+
+
+class TestAnyWrapperBcs:
+    def test_any_signature_golden_prefix(self):
+        from aptos_sdk_v2.crypto.single_key import AnySignature
+
+        sig = SlhDsaSha2128sSignature.from_str("0x" + FIXED_SIGNATURE_HEX)
+        ser = Serializer()
+        AnySignature(sig).serialize(ser)
+        out = ser.output()
+        # variant 4, then uleb128(7856) = 0xb0 0x3d, then the raw signature.
+        assert out[:3] == bytes([0x04, 0xB0, 0x3D])
+        assert len(out) == 3 + SlhDsaSha2128sSignature.LENGTH
+        assert out[3:] == sig.data()
+        assert AnySignature.deserialize(Deserializer(out)) == AnySignature(sig)
+
+    def test_any_public_key_wrong_variant(self):
+        from aptos_sdk_v2.crypto.single_key import AnyPublicKey as AnyPk
+
+        payload = bytes([0x20]) + bytes.fromhex(FIXED_PUBLIC_KEY_HEX)
+        # Unknown / unimplemented variants are rejected.
+        for variant in (2, 3, 4, 6, 99):
+            with pytest.raises(InvalidKeyError):
+                AnyPk.deserialize(Deserializer(bytes([variant]) + payload))
+        # A 32-byte SLH-DSA public key tagged as Secp256k1 (variant 1) is rejected.
+        with pytest.raises(InvalidKeyError):
+            AnyPk.deserialize(Deserializer(bytes([1]) + payload))
+
+    def test_any_signature_wrong_variant(self):
+        from aptos_sdk_v2.crypto.single_key import AnySignature
+
+        # Ed25519-sized payload tagged as SLH-DSA (variant 4).
+        with pytest.raises(InvalidSignatureError):
+            AnySignature.deserialize(Deserializer(bytes([0x04, 0x40]) + b"\x00" * 64))
+        for variant in (2, 3, 5, 99):
+            with pytest.raises(InvalidSignatureError):
+                AnySignature.deserialize(Deserializer(bytes([variant, 0x40]) + b"\x00" * 64))
+
+    def test_truncated_bcs(self):
+        from aptos_sdk_v2.crypto.single_key import AnySignature
+        from aptos_sdk_v2.errors import BcsDeserializationError
+
+        sig = SlhDsaSha2128sSignature.from_str("0x" + FIXED_SIGNATURE_HEX)
+        ser = Serializer()
+        AnySignature(sig).serialize(ser)
+        full = ser.output()
+        for cut in (1, 2, 3, len(full) - 1):
+            with pytest.raises(BcsDeserializationError):
+                AnySignature.deserialize(Deserializer(full[:cut]))
+
+        ser = Serializer()
+        AnyPublicKey(SlhDsaSha2128sPublicKey.from_str(FIXED_PUBLIC_KEY_HEX)).serialize(ser)
+        pk_full = ser.output()
+        for cut in (1, 2, len(pk_full) - 1):
+            with pytest.raises(BcsDeserializationError):
+                AnyPublicKey.deserialize(Deserializer(pk_full[:cut]))
+
+
+class TestSigningBehaviour:
+    def _vector(self):
+        import json
+        from pathlib import Path
+
+        fixture_path = (
+            Path(__file__).resolve().parents[1] / "fixtures" / "slh_dsa_sha2_128s_vectors.json"
+        )
+        return json.loads(fixture_path.read_text(encoding="utf-8"))
+
+    def test_sdk_signature_verifies_against_vector_public_key(self):
+        """pqcrypto exposes only hedged (randomized) signing, so the SDK cannot
+        reproduce ``deterministic_signature_hex``; its signatures must still
+        verify against the vector's public key (taken from the fixture, not
+        re-derived by the SDK)."""
+        seed_vec = self._vector()["seed_vector"]
+        sig_vec = self._vector()["signature_vector"]
+        message = sig_vec["message_utf8"].encode("utf-8")
+        key = SlhDsaSha2128sPrivateKey(bytes.fromhex(seed_vec["seed_hex"]))
+        vector_pub = SlhDsaSha2128sPublicKey(bytes.fromhex(seed_vec["public_key_hex"]))
+
+        sig_a = key.sign(message)
+        sig_b = key.sign(message)
+        assert vector_pub.verify(message, sig_a)
+        assert vector_pub.verify(message, sig_b)
+        # Hedged signing: fresh randomness per call (documented behaviour).
+        assert sig_a != sig_b
+        assert sig_a.data().hex() != sig_vec["deterministic_signature_hex"]
+
+    def test_sign_self_check_detects_wrong_cached_root(self):
+        key = SlhDsaSha2128sPrivateKey(FIXED_SEEDS)
+        secret_key, public_key = key._derive_keys()
+        bad_root = bytes(b ^ 0xFF for b in secret_key[48:])
+        key._secret_key = secret_key[:48] + bad_root
+        with pytest.raises(InvalidKeyError, match="self-check"):
             key.sign(b"hello aptos")

@@ -14,6 +14,7 @@ __all__ = [
     "errors",
     "package_publisher",
     "secp256k1_ecdsa",
+    "slh_dsa_sha2_128s",
     "transaction_worker",
     "transactions",
     "type_tag",

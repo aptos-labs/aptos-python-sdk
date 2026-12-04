@@ -14,7 +14,11 @@ from ..crypto.secp256k1 import Secp256k1PrivateKey
 from ..crypto.single_key import AnyPublicKey
 from ..crypto.slh_dsa_sha2_128s import SlhDsaSha2128sPrivateKey
 from ..transactions.authenticator import AccountAuthenticator
-from ..transactions.raw_transaction import RawTransaction
+from ..transactions.raw_transaction import (
+    FeePayerRawTransaction,
+    MultiAgentRawTransaction,
+    RawTransaction,
+)
 from ..types.account_address import AccountAddress
 
 
@@ -96,5 +100,8 @@ class Account:
     def sign(self, data: bytes) -> Signature:
         return self._private_key.sign(data)
 
-    def sign_transaction(self, raw_txn: RawTransaction) -> AccountAuthenticator:
+    def sign_transaction(
+        self, raw_txn: RawTransaction | MultiAgentRawTransaction | FeePayerRawTransaction
+    ) -> AccountAuthenticator:
+        """Sign a raw, multi-agent, or fee-payer transaction as this account."""
         return raw_txn.sign(self._private_key)

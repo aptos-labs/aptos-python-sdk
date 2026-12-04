@@ -12,7 +12,7 @@ from cryptography.hazmat.primitives.asymmetric.utils import (
 from ..bcs import Deserializer, Serializer
 from ..errors import InvalidKeyError, InvalidSignatureError
 from .keys import PrivateKey as PrivateKeyBase
-from .keys import PrivateKeyVariant, parse_hex_input
+from .keys import PrivateKeyVariant, hex_to_bytes, parse_hex_input
 from .keys import PublicKey as PublicKeyBase
 from .keys import Signature as SignatureBase
 
@@ -116,9 +116,7 @@ class Secp256k1PublicKey(PublicKeyBase):
 
     @classmethod
     def from_str(cls, value: str) -> Secp256k1PublicKey:
-        if value.startswith("0x"):
-            value = value[2:]
-        raw = bytes.fromhex(value)
+        raw = hex_to_bytes(value, InvalidKeyError)
         if len(raw) == 65 and raw[0] == 0x04:
             raw = raw[1:]
         return cls(raw)
@@ -175,11 +173,10 @@ class Secp256k1Signature(SignatureBase):
 
     @classmethod
     def from_str(cls, value: str) -> Secp256k1Signature:
-        if value.startswith("0x"):
-            value = value[2:]
-        if len(value) != Secp256k1Signature.LENGTH * 2:
+        raw = hex_to_bytes(value, InvalidSignatureError)
+        if len(raw) != Secp256k1Signature.LENGTH:
             raise InvalidSignatureError("Length mismatch")
-        return cls(bytes.fromhex(value))
+        return cls(raw)
 
     @classmethod
     def deserialize(cls, deserializer: Deserializer) -> Secp256k1Signature:
