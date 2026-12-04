@@ -4,9 +4,21 @@ All notable changes to the Aptos Python SDK will be captured in this file. This 
 
 ## Unreleased
 
+## 0.13.0 (2026-12-04)
+
 ### Added
 
 - Add SLH-DSA-SHA2-128s (post-quantum, AIP-137) signature support to `aptos_sdk.v2`, mirroring aptos-ts-sdk PR #802 and PR #1000: key generation, signing/verification, BCS (de)serialization (`AnyPublicKey` variant 5, `AnySignature` variant 4), AIP-80 private-key strings (`slh-dsa-sha2-128s-priv-...`), SingleKey authentication/address derivation, and `Account.generate_slh_dsa_sha2_128s()` (mnemonic key derivation is deferred until finalized). Signing/verification use the optional `pqcrypto` dependency (`pip install "aptos-sdk[slh-dsa-sha2-128s]"`); key handling and public-key derivation are standard-library only. The legacy v1 API is unchanged.
+
+### Changed
+
+- Bump `aptos_sdk.v2` (`aptos-sdk-v2`) version to `0.2.0`.
+- Update dependencies across both the root SDK and standalone `v2` package (`cryptography` 50.0.2, `aiohttp` 3.14.5, `httpx` 0.28.1, `PyNaCl` 1.6.2, `tomli` 2.5.0, `typing-extensions` 4.16.0, `bip-utils` 2.12.3, `requests` 2.34.2, `multidict` 7.2.1, `mypy` 2.4.1, `ruff` 0.17.6, `pytest` 9.2.0, `behave` 1.3.3, `coverage` 7.17.4), plus lockfile refreshes.
+- CI: harden `.github/workflows/publish.yaml` with deny-all default permissions, concurrency, `main` ancestry and `pyproject.toml` version checks, v2 unit tests, and v2 mirror sync verification; pin `aikidosec-safe-chain` GitHub Action.
+
+### Fixed
+
+- Return and serialize `bytes` instead of `bytearray` in `MultiPublicKey.to_crypto_bytes` and `MultiSignature.serialize` (`aptos_sdk/ed25519.py`) for mypy 2 compatibility.
 
 ## 0.12.3 (2026-10-13)
 
