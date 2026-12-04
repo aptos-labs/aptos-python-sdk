@@ -6,12 +6,42 @@ from __future__ import annotations
 import json
 import tempfile
 import unittest
+from typing import List, Optional, Tuple
 
-from . import asymmetric_crypto, asymmetric_crypto_wrapper, ed25519, secp256k1_ecdsa
+from . import (
+    asymmetric_crypto,
+    asymmetric_crypto_wrapper,
+    ed25519,
+    secp256k1_ecdsa,
+    slh_dsa_sha2_128s,
+)
 from .account_address import AccountAddress
-from .authenticator import AccountAuthenticator
+from .authenticator import AccountAuthenticator, MultiKeyAuthenticator
 from .bcs import Serializer
 from .transactions import RawTransactionInternal
+
+
+def _address_key(public_key: asymmetric_crypto.PublicKey) -> asymmetric_crypto.PublicKey:
+    """
+    The key an account address is derived from: Ed25519 keys use the legacy Ed25519 scheme,
+    every other single key is wrapped as ``AnyPublicKey`` (SingleKey scheme).
+    """
+    if isinstance(public_key, (ed25519.PublicKey, asymmetric_crypto_wrapper.PublicKey)):
+        return public_key
+    return asymmetric_crypto_wrapper.PublicKey(public_key)
+
+
+def _private_key_from_str(key: str) -> asymmetric_crypto.PrivateKey:
+    """
+    Parse a private key string, choosing the scheme from its AIP-80 prefix (Ed25519 when
+    there is no recognized prefix, for backwards compatibility).
+    """
+    prefixes = asymmetric_crypto.PrivateKey.AIP80_PREFIXES
+    if key.startswith(prefixes[asymmetric_crypto.PrivateKeyVariant.Secp256k1]):
+        return secp256k1_ecdsa.PrivateKey.from_str(key)
+    if key.startswith(prefixes[asymmetric_crypto.PrivateKeyVariant.SlhDsaSha2128s]):
+        return slh_dsa_sha2_128s.PrivateKey.from_str(key)
+    return ed25519.PrivateKey.from_str(key)
 
 
 class Account:
@@ -53,15 +83,37 @@ class Account:
         return cls(account_address, private_key)
 
     @classmethod
-    def load_key(cls, key: str) -> Account:
-        """Create an Account from an Ed25519 private key hex string.
+    def generate_slh_dsa_sha2_128s(cls) -> Account:
+        """Generate a new SLH-DSA-SHA2-128s (post-quantum) SingleKey account.
 
-        :param key: Hex-encoded private key string.
+        :returns: A new Account with a freshly generated SLH-DSA-SHA2-128s key pair.
+        """
+        return cls.from_private_key(slh_dsa_sha2_128s.PrivateKey.random())
+
+    @classmethod
+    def from_private_key(cls, private_key: asymmetric_crypto.PrivateKey) -> Account:
+        """Create an Account from a private key, deriving its address.
+
+        Ed25519 keys use the legacy Ed25519 authentication key scheme; secp256k1 and
+        SLH-DSA-SHA2-128s keys use the SingleKey scheme.
+
+        :param private_key: The account's private key.
+        :returns: An Account at the address derived from the key.
+        """
+        account_address = AccountAddress.from_key(_address_key(private_key.public_key()))
+        return cls(account_address, private_key)
+
+    @classmethod
+    def load_key(cls, key: str) -> Account:
+        """Create an Account from a private key string.
+
+        The scheme is chosen from the AIP-80 prefix (``secp256k1-priv-`` or
+        ``slh-dsa-sha2-128s-priv-``); any other string is parsed as an Ed25519 key.
+
+        :param key: Hex-encoded or AIP-80 private key string.
         :returns: An Account derived from the given private key.
         """
-        private_key = ed25519.PrivateKey.from_str(key)
-        account_address = AccountAddress.from_key(private_key.public_key())
-        return cls(account_address, private_key)
+        return cls.from_private_key(_private_key_from_str(key))
 
     @classmethod
     def load(cls, path: str) -> Account:
@@ -74,7 +126,7 @@ class Account:
             data = json.load(file)
         return cls(
             AccountAddress.from_str_relaxed(data["account_address"]),
-            ed25519.PrivateKey.from_str(data["private_key"]),
+            _private_key_from_str(data["private_key"]),
         )
 
     def store(self, path: str) -> None:
@@ -82,9 +134,11 @@ class Account:
 
         :param path: Path to write the JSON file.
         """
+        aip80 = getattr(self.private_key, "aip80", None)
         data = {
             "account_address": str(self.account_address),
-            "private_key": str(self.private_key),
+            # ``aip80()`` is explicit: some keys redact ``str()``.
+            "private_key": aip80() if aip80 is not None else str(self.private_key),
         }
         with open(path, "w") as file:
             json.dump(data, file)
@@ -96,7 +150,7 @@ class Account:
 
     def auth_key(self) -> str:
         """Returns the auth_key for the associated account"""
-        return str(AccountAddress.from_key(self.private_key.public_key()))
+        return str(AccountAddress.from_key(_address_key(self.private_key.public_key())))
 
     def sign(self, data: bytes) -> asymmetric_crypto.Signature:
         """Sign arbitrary data with this account's private key.
@@ -128,6 +182,139 @@ class Account:
         """Returns the public key for the associated account"""
 
         return self.private_key.public_key()
+
+
+def _simulation_signature(
+    public_key: asymmetric_crypto_wrapper.PublicKey,
+) -> asymmetric_crypto.Signature:
+    """An all-zero signature of the right scheme and size for ``public_key``."""
+    if public_key.variant == asymmetric_crypto_wrapper.PublicKey.ED25519:
+        return ed25519.Signature(b"\x00" * ed25519.Signature.LENGTH)
+    if public_key.variant == asymmetric_crypto_wrapper.PublicKey.SECP256K1_ECDSA:
+        return secp256k1_ecdsa.Signature(b"\x00" * secp256k1_ecdsa.Signature.LENGTH)
+    return slh_dsa_sha2_128s.Signature(b"\x00" * slh_dsa_sha2_128s.Signature.LENGTH)
+
+
+class MultiKeyAccount:
+    """
+    An account controlled by a K-of-N MultiKey (authentication key scheme 3).
+
+    Members may mix Ed25519, secp256k1, and SLH-DSA-SHA2-128s keys. The account holds the
+    private keys of some (at least ``threshold``) of the members and signs with
+    ``threshold`` of them, preferring non-SLH-DSA keys (smaller and faster signatures)
+    and then the lowest index.
+    """
+
+    multi_public_key: asymmetric_crypto_wrapper.MultiPublicKey
+    signers: List[Tuple[int, asymmetric_crypto.PrivateKey]]
+    account_address: AccountAddress
+
+    def __init__(
+        self,
+        multi_public_key: asymmetric_crypto_wrapper.MultiPublicKey,
+        private_keys: List[asymmetric_crypto.PrivateKey],
+        account_address: Optional[AccountAddress] = None,
+    ):
+        """
+        :param multi_public_key: The account's MultiKey.
+        :param private_keys: Private keys of members of ``multi_public_key``.
+        :param account_address: The account address; defaults to the address derived from
+            ``multi_public_key`` (differs only after a key rotation).
+        """
+        signers: List[Tuple[int, asymmetric_crypto.PrivateKey]] = []
+        for private_key in private_keys:
+            index = multi_public_key.get_index(private_key.public_key())
+            if any(index == existing for existing, _ in signers):
+                raise ValueError(f"Duplicate private key for MultiKey index {index}")
+            signers.append((index, private_key))
+        if len(signers) < multi_public_key.threshold:
+            raise ValueError(
+                f"Not enough signers: {len(signers)} private key(s) provided, "
+                f"{multi_public_key.threshold} required"
+            )
+        signers.sort(key=lambda x: x[0])
+        self.multi_public_key = multi_public_key
+        self.signers = signers
+        self.account_address = (
+            account_address
+            if account_address is not None
+            else AccountAddress.from_key(multi_public_key)
+        )
+
+    @classmethod
+    def from_private_keys(
+        cls, private_keys: List[asymmetric_crypto.PrivateKey], threshold: int
+    ) -> MultiKeyAccount:
+        """Create a ``threshold``-of-N MultiKey account whose members are ``private_keys``.
+
+        :param private_keys: All member private keys, in MultiKey index order.
+        :param threshold: Number of signatures required.
+        :returns: The MultiKey account.
+        """
+        multi_public_key = asymmetric_crypto_wrapper.MultiPublicKey(
+            [key.public_key() for key in private_keys], threshold
+        )
+        return cls(multi_public_key, private_keys)
+
+    def address(self) -> AccountAddress:
+        """Returns the address associated with the given account"""
+        return self.account_address
+
+    def auth_key(self) -> str:
+        """Returns the auth_key for the associated MultiKey"""
+        return str(AccountAddress.from_key(self.multi_public_key))
+
+    def public_key(self) -> asymmetric_crypto_wrapper.MultiPublicKey:
+        """Returns the MultiKey for the associated account"""
+        return self.multi_public_key
+
+    def _signing_indices(self) -> List[int]:
+        keys = self.multi_public_key.keys
+        candidates = sorted(
+            (index for index, _ in self.signers),
+            key=lambda i: (
+                keys[i].variant == asymmetric_crypto_wrapper.PublicKey.SLH_DSA_SHA2_128S,
+                i,
+            ),
+        )
+        return sorted(candidates[: self.multi_public_key.threshold])
+
+    def sign(self, data: bytes) -> asymmetric_crypto_wrapper.MultiSignature:
+        """Sign arbitrary data with ``threshold`` of the held keys.
+
+        :param data: The bytes to sign.
+        :returns: The MultiKey signature.
+        """
+        private_keys = dict(self.signers)
+        return asymmetric_crypto_wrapper.MultiSignature(
+            [(index, private_keys[index].sign(data)) for index in self._signing_indices()],
+            num_keys=len(self.multi_public_key.keys),
+        )
+
+    def sign_transaction(self, transaction: RawTransactionInternal) -> AccountAuthenticator:
+        """Sign a transaction with ``threshold`` of the held keys.
+
+        :param transaction: The raw transaction to sign.
+        :returns: An AccountAuthenticator containing a MultiKey authenticator.
+        """
+        return AccountAuthenticator(
+            MultiKeyAuthenticator(self.multi_public_key, self.sign(transaction.keyed()))
+        )
+
+    def sign_simulated_transaction(
+        self, transaction: RawTransactionInternal
+    ) -> AccountAuthenticator:
+        """Create a simulation authenticator with zero signatures of the real sizes.
+
+        :param transaction: The raw transaction to simulate.
+        :returns: An AccountAuthenticator suitable for transaction simulation.
+        """
+        keys = self.multi_public_key.keys
+        signature = asymmetric_crypto_wrapper.MultiSignature(
+            [(index, _simulation_signature(keys[index])) for index in self._signing_indices()],
+            num_keys=len(keys),
+        )
+        return AccountAuthenticator(MultiKeyAuthenticator(self.multi_public_key, signature))
 
 
 class RotationProofChallenge:

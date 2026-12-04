@@ -3,16 +3,20 @@
 
 from __future__ import annotations
 
-from typing import List, Tuple, cast
+from typing import List, Optional, Tuple, cast
 
-from . import asymmetric_crypto, ed25519, secp256k1_ecdsa
+from . import asymmetric_crypto, ed25519, secp256k1_ecdsa, slh_dsa_sha2_128s
 from .bcs import Deserializer, Serializer
-from .errors import InvalidTypeError
+from .errors import DeserializationError, InvalidTypeError
 
 
 class PublicKey(asymmetric_crypto.PublicKey):
+    """``AnyPublicKey``: a public key tagged with its scheme, used by SingleKey and MultiKey."""
+
     ED25519: int = 0
     SECP256K1_ECDSA: int = 1
+    # Variants 2-4 (secp256r1, keyless, federated keyless) are not supported by this SDK.
+    SLH_DSA_SHA2_128S: int = 5
 
     variant: int
     public_key: asymmetric_crypto.PublicKey
@@ -22,9 +26,19 @@ class PublicKey(asymmetric_crypto.PublicKey):
             self.variant = PublicKey.ED25519
         elif isinstance(public_key, secp256k1_ecdsa.PublicKey):
             self.variant = PublicKey.SECP256K1_ECDSA
+        elif isinstance(public_key, slh_dsa_sha2_128s.PublicKey):
+            self.variant = PublicKey.SLH_DSA_SHA2_128S
         else:
             raise NotImplementedError()
         self.public_key = public_key
+
+    def __eq__(self, other: object) -> bool:
+        if not isinstance(other, PublicKey):
+            return NotImplemented
+        return self.variant == other.variant and self.public_key == other.public_key
+
+    def __str__(self) -> str:
+        return str(self.public_key)
 
     def to_crypto_bytes(self) -> bytes:
         ser = Serializer()
@@ -32,10 +46,9 @@ class PublicKey(asymmetric_crypto.PublicKey):
         return ser.output()
 
     def verify(self, data: bytes, signature: asymmetric_crypto.Signature) -> bool:
-        # Convert signature to the original signature
-        sig = cast(Signature, signature)
-
-        return self.public_key.verify(data, sig.signature)
+        # Accept both a wrapped ``AnySignature`` and the raw inner signature.
+        inner = signature.signature if isinstance(signature, Signature) else signature
+        return self.public_key.verify(data, inner)
 
     @classmethod
     def deserialize(cls, deserializer: Deserializer) -> PublicKey:
@@ -45,6 +58,8 @@ class PublicKey(asymmetric_crypto.PublicKey):
             public_key: asymmetric_crypto.PublicKey = ed25519.PublicKey.deserialize(deserializer)
         elif variant == PublicKey.SECP256K1_ECDSA:
             public_key = secp256k1_ecdsa.PublicKey.deserialize(deserializer)
+        elif variant == PublicKey.SLH_DSA_SHA2_128S:
+            public_key = slh_dsa_sha2_128s.PublicKey.deserialize(deserializer)
         else:
             raise InvalidTypeError(f"Invalid type: {variant}")
 
@@ -56,8 +71,12 @@ class PublicKey(asymmetric_crypto.PublicKey):
 
 
 class Signature(asymmetric_crypto.Signature):
+    """``AnySignature``: a signature tagged with its scheme, used by SingleKey and MultiKey."""
+
     ED25519: int = 0
     SECP256K1_ECDSA: int = 1
+    # Variants 2-3 (WebAuthn, keyless) are not supported by this SDK.
+    SLH_DSA_SHA2_128S: int = 4
 
     variant: int
     signature: asymmetric_crypto.Signature
@@ -67,9 +86,19 @@ class Signature(asymmetric_crypto.Signature):
             self.variant = Signature.ED25519
         elif isinstance(signature, secp256k1_ecdsa.Signature):
             self.variant = Signature.SECP256K1_ECDSA
+        elif isinstance(signature, slh_dsa_sha2_128s.Signature):
+            self.variant = Signature.SLH_DSA_SHA2_128S
         else:
             raise NotImplementedError()
         self.signature = signature
+
+    def __eq__(self, other: object) -> bool:
+        if not isinstance(other, Signature):
+            return NotImplemented
+        return self.variant == other.variant and self.signature == other.signature
+
+    def __str__(self) -> str:
+        return str(self.signature)
 
     @classmethod
     def deserialize(cls, deserializer: Deserializer) -> Signature:
@@ -79,6 +108,8 @@ class Signature(asymmetric_crypto.Signature):
             signature: asymmetric_crypto.Signature = ed25519.Signature.deserialize(deserializer)
         elif variant == Signature.SECP256K1_ECDSA:
             signature = secp256k1_ecdsa.Signature.deserialize(deserializer)
+        elif variant == Signature.SLH_DSA_SHA2_128S:
+            signature = slh_dsa_sha2_128s.Signature.deserialize(deserializer)
         else:
             raise InvalidTypeError(f"Invalid type: {variant}")
 
@@ -113,8 +144,26 @@ class MultiPublicKey(asymmetric_crypto.PublicKey):
 
         self.threshold = threshold
 
+    def __eq__(self, other: object) -> bool:
+        if not isinstance(other, MultiPublicKey):
+            return NotImplemented
+        return self.threshold == other.threshold and self.keys == other.keys
+
     def __str__(self) -> str:
         return f"{self.threshold}-of-{len(self.keys)} Multi key"
+
+    def get_index(self, public_key: asymmetric_crypto.PublicKey) -> int:
+        """
+        Return the index of ``public_key`` (raw or wrapped) in this MultiKey.
+
+        :param public_key: The member key to look up.
+        :return: Its index in :attr:`keys`.
+        """
+        target = public_key if isinstance(public_key, PublicKey) else PublicKey(public_key)
+        for index, key in enumerate(self.keys):
+            if key == target:
+                return index
+        raise ValueError(f"Public key {public_key} is not part of this MultiKey")
 
     def verify(self, data: bytes, signature: asymmetric_crypto.Signature) -> bool:
         try:
@@ -154,57 +203,103 @@ class MultiPublicKey(asymmetric_crypto.PublicKey):
 
 
 class MultiSignature(asymmetric_crypto.Signature):
-    signatures: List[Tuple[int, Signature]]
-    MAX_SIGNATURES: int = 16
+    """
+    The signature half of a MultiKey authenticator.
 
-    def __init__(self, signatures: List[Tuple[int, asymmetric_crypto.Signature]]):
-        # Sort first to ensure no issues in order
-        # signatures.sort(key=lambda x: x[0])
-        self.signatures = []
+    BCS: ``ULEB128(k) || AnySignature * k || ULEB128(m) || m bitmap bytes``. Bit ``i`` of
+    the bitmap is ``0x80 >> (i % 8)`` of byte ``i // 8`` (MSB first) and the signatures
+    are ordered by ascending signer index. aptos-core sizes the bitmap as
+    ``ceil(num_keys / 8)`` bytes; pass ``num_keys`` (or build the signature through
+    :class:`~aptos_sdk.authenticator.MultiKeyAuthenticator`, which supplies it) to get
+    that length. A deserialized signature keeps its original bitmap length (1 to 4
+    bytes) so it re-serializes byte for byte.
+    """
+
+    signatures: List[Tuple[int, Signature]]
+    bitmap_len: Optional[int]
+    #: Maximum number of keys (and so the exclusive bound on signer indices).
+    MAX_SIGNATURES: int = 32
+    MAX_BITMAP_LEN: int = (MAX_SIGNATURES + 7) // 8
+
+    def __init__(
+        self,
+        signatures: List[Tuple[int, asymmetric_crypto.Signature]],
+        num_keys: Optional[int] = None,
+    ):
+        if num_keys is not None and not (1 <= num_keys <= self.MAX_SIGNATURES):
+            raise ValueError(f"Number of keys must be between 1 and {self.MAX_SIGNATURES}.")
+        limit = self.MAX_SIGNATURES if num_keys is None else num_keys
+        wrapped: List[Tuple[int, Signature]] = []
+        seen = set()
         for index, signature in signatures:
-            if index >= self.MAX_SIGNATURES:
+            if isinstance(index, bool) or not isinstance(index, int) or index < 0:
+                raise ValueError(f"Invalid signer index: {index!r}")
+            if index >= limit:
                 raise ValueError("bitmap value exceeds maximum value")
+            if index in seen:
+                raise ValueError(f"Duplicate signer index: {index}")
+            seen.add(index)
             if isinstance(signature, Signature):
-                self.signatures.append((index, signature))
+                wrapped.append((index, signature))
             else:
-                self.signatures.append((index, Signature(signature)))
+                wrapped.append((index, Signature(signature)))
+        # Signatures must be ordered by ascending bitmap position.
+        wrapped.sort(key=lambda x: x[0])
+        self.signatures = wrapped
+        self.bitmap_len = None if num_keys is None else (num_keys + 7) // 8
 
     def __eq__(self, other: object):
         if not isinstance(other, MultiSignature):
             return NotImplemented
-        return self.signatures == other.signatures
+        return self.signatures == other.signatures and self.bitmap() == other.bitmap()
 
     def __str__(self) -> str:
         return f"{self.signatures}"
 
+    def indices(self) -> List[int]:
+        """Signer indices, ascending."""
+        return [index for index, _ in self.signatures]
+
+    def bitmap(self) -> bytes:
+        """The MSB-first signer bitmap as serialized."""
+        if self.bitmap_len is not None:
+            length = self.bitmap_len
+        elif self.signatures:
+            # Legacy sizing when the number of keys is unknown.
+            length = self.signatures[-1][0] // 8 + 1
+        else:
+            length = 1
+        bitmap = bytearray(length)
+        for index, _ in self.signatures:
+            bitmap[index // 8] |= 0x80 >> (index % 8)
+        return bytes(bitmap)
+
     @classmethod
     def deserialize(cls, deserializer: Deserializer) -> MultiSignature:
         signatures = deserializer.sequence(Signature.deserialize)
-        bitmap_raw = deserializer.to_bytes()
-        bitmap = int.from_bytes(bitmap_raw, "little")
-        num_bits = len(bitmap_raw) * 8
-        sig_index = 0
-        indexed_signatures = []
-
-        for i in range(0, num_bits):
-            has_signature = (bitmap & index_to_bitmap_value(i)) != 0
-            if has_signature:
-                indexed_signatures.append((i, signatures[sig_index]))
-                sig_index += 1
-
-        return cls(indexed_signatures)
+        bitmap = deserializer.to_bytes()
+        if not (1 <= len(bitmap) <= cls.MAX_BITMAP_LEN):
+            raise DeserializationError(
+                f"MultiKey bitmap must be 1 to {cls.MAX_BITMAP_LEN} bytes, got {len(bitmap)}"
+            )
+        indices = [
+            byte_index * 8 + bit
+            for byte_index, byte in enumerate(bitmap)
+            for bit in range(8)
+            if byte & (0x80 >> bit)
+        ]
+        if len(indices) != len(signatures):
+            raise DeserializationError(
+                f"MultiKey bitmap has {len(indices)} signer(s) but {len(signatures)} "
+                "signature(s) were provided"
+            )
+        result = cls(list(zip(indices, signatures)))
+        result.bitmap_len = len(bitmap)
+        return result
 
     def serialize(self, serializer: Serializer):
-        actual_sigs = []
-        bitmap = 0
-
-        for i, signature in self.signatures:
-            bitmap |= index_to_bitmap_value(i)
-            actual_sigs.append(signature)
-
-        serializer.sequence(actual_sigs, Serializer.struct)
-        count = 1 if bitmap < 256 else 2
-        serializer.to_bytes(bitmap.to_bytes(count, "little"))
+        serializer.sequence([sig for _, sig in self.signatures], Serializer.struct)
+        serializer.to_bytes(self.bitmap())
 
 
 def index_to_bitmap_value(i: int) -> int:

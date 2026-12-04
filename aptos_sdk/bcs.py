@@ -121,20 +121,26 @@ class Deserializer:
         return self._read_int(32)
 
     def uleb128(self) -> int:
+        """
+        Decode a canonical ULEB128 value that fits in a ``u32``.
+
+        Matches the Rust ``bcs`` crate (and so the chain): encodings longer than 5 bytes,
+        values above ``u32::MAX``, and non-canonical (non-minimal) encodings such as
+        ``0x80 0x00`` for zero are rejected, so every value has exactly one accepted
+        byte representation.
+        """
         value = 0
-        shift = 0
-
-        while value <= MAX_U32:
+        for shift in range(0, 35, 7):
             byte = self._read_int(1)
-            value |= (byte & 0x7F) << shift
+            digit = byte & 0x7F
+            value |= digit << shift
             if byte & 0x80 == 0:
-                break
-            shift += 7
-
-        if value > MAX_U32:
-            raise DeserializationError("Unexpectedly large uleb128 value")
-
-        return value
+                if shift > 0 and digit == 0:
+                    raise DeserializationError("Non-canonical uleb128 encoding")
+                if value > MAX_U32:
+                    raise DeserializationError("Unexpectedly large uleb128 value")
+                return value
+        raise DeserializationError("Unexpectedly large uleb128 value")
 
     def _read(self, length: int) -> bytes:
         value = self._input.read(length)

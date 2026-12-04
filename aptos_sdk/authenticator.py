@@ -341,6 +341,14 @@ class SingleKeyAuthenticator:
         else:
             self.signature = asymmetric_crypto_wrapper.Signature(signature)
 
+    def __eq__(self, other: object) -> bool:
+        if not isinstance(other, SingleKeyAuthenticator):
+            return NotImplemented
+        return self.public_key == other.public_key and self.signature == other.signature
+
+    def __str__(self) -> str:
+        return f"PublicKey: {self.public_key}, Signature: {self.signature}"
+
     def verify(self, data: bytes) -> bool:
         return self.public_key.verify(data, self.signature.signature)
 
@@ -365,7 +373,20 @@ class MultiKeyAuthenticator:
         signature: asymmetric_crypto_wrapper.MultiSignature,
     ):
         self.public_key = public_key
+        if signature.bitmap_len is None:
+            # Size the bitmap as aptos-core does: ceil(num_keys / 8) bytes.
+            signature = asymmetric_crypto_wrapper.MultiSignature(
+                [(i, sig) for i, sig in signature.signatures], num_keys=len(public_key.keys)
+            )
         self.signature = signature
+
+    def __eq__(self, other: object) -> bool:
+        if not isinstance(other, MultiKeyAuthenticator):
+            return NotImplemented
+        return self.public_key == other.public_key and self.signature == other.signature
+
+    def __str__(self) -> str:
+        return f"PublicKey: {self.public_key}, Signature: {self.signature}"
 
     def verify(self, data: bytes) -> bool:
         return self.public_key.verify(data, self.signature)

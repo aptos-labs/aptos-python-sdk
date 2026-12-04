@@ -13,7 +13,7 @@ from typing import Any, Callable, List, Optional, Union, cast
 
 from typing_extensions import Protocol
 
-from . import asymmetric_crypto, ed25519, secp256k1_ecdsa
+from . import asymmetric_crypto, ed25519, secp256k1_ecdsa, slh_dsa_sha2_128s
 from .account_address import AccountAddress
 from .authenticator import (
     AccountAuthenticator,
@@ -58,6 +58,15 @@ class RawTransactionInternal(Protocol):
         elif isinstance(key, secp256k1_ecdsa.PublicKey):
             return AccountAuthenticator(
                 SingleKeyAuthenticator(key, secp256k1_ecdsa.Signature(b"\x00" * 64))
+            )
+        elif isinstance(key, slh_dsa_sha2_128s.PublicKey):
+            # The node skips signature checks when simulating but charges gas by size,
+            # so the placeholder must have the real 7,856-byte length.
+            return AccountAuthenticator(
+                SingleKeyAuthenticator(
+                    key,
+                    slh_dsa_sha2_128s.Signature(b"\x00" * slh_dsa_sha2_128s.Signature.LENGTH),
+                )
             )
         else:
             raise NotImplementedError()
