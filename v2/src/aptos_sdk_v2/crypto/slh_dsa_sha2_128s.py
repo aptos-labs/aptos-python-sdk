@@ -30,7 +30,7 @@ from typing import Any
 from ..bcs import Deserializer, Serializer
 from ..errors import InvalidKeyError, InvalidSignatureError
 from .keys import PrivateKey as PrivateKeyBase
-from .keys import PrivateKeyVariant, parse_hex_input
+from .keys import PrivateKeyVariant, hex_to_bytes, parse_hex_input
 from .keys import PublicKey as PublicKeyBase
 from .keys import Signature as SignatureBase
 
@@ -202,9 +202,7 @@ class SlhDsaSha2128sPublicKey(PublicKeyBase):
 
     @classmethod
     def from_str(cls, value: str) -> SlhDsaSha2128sPublicKey:
-        if value.startswith("0x"):
-            value = value[2:]
-        return cls(bytes.fromhex(value))
+        return cls(hex_to_bytes(value, InvalidKeyError))
 
     def to_crypto_bytes(self) -> bytes:
         return self._raw
@@ -254,9 +252,7 @@ class SlhDsaSha2128sSignature(SignatureBase):
 
     @classmethod
     def from_str(cls, value: str) -> SlhDsaSha2128sSignature:
-        if value.startswith("0x"):
-            value = value[2:]
-        return cls(bytes.fromhex(value))
+        return cls(hex_to_bytes(value, InvalidSignatureError))
 
     @classmethod
     def deserialize(cls, deserializer: Deserializer) -> SlhDsaSha2128sSignature:

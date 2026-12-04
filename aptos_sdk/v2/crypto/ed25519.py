@@ -7,7 +7,7 @@ from nacl.signing import SigningKey, VerifyKey
 from ..bcs import Deserializer, Serializer
 from ..errors import InvalidKeyError, InvalidSignatureError
 from .keys import PrivateKey as PrivateKeyBase
-from .keys import PrivateKeyVariant, parse_hex_input
+from .keys import PrivateKeyVariant, hex_to_bytes, parse_hex_input
 from .keys import PublicKey as PublicKeyBase
 from .keys import Signature as SignatureBase
 
@@ -90,9 +90,7 @@ class Ed25519PublicKey(PublicKeyBase):
 
     @classmethod
     def from_str(cls, value: str) -> Ed25519PublicKey:
-        if value.startswith("0x"):
-            value = value[2:]
-        raw = bytes.fromhex(value)
+        raw = hex_to_bytes(value, InvalidKeyError)
         if len(raw) != Ed25519PublicKey.LENGTH:
             raise InvalidKeyError(
                 f"Ed25519 public key must be {Ed25519PublicKey.LENGTH} bytes, got {len(raw)}"
@@ -142,9 +140,7 @@ class Ed25519Signature(SignatureBase):
 
     @classmethod
     def from_str(cls, value: str) -> Ed25519Signature:
-        if value.startswith("0x"):
-            value = value[2:]
-        return cls(bytes.fromhex(value))
+        return cls(hex_to_bytes(value, InvalidSignatureError))
 
     @classmethod
     def deserialize(cls, deserializer: Deserializer) -> Ed25519Signature:

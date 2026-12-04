@@ -16,7 +16,7 @@ class TestPrivateKey:
     def test_from_str_aip80(self):
         aip80 = "ed25519-priv-0x4e5e3be60f4bbd5e98d086d932f3ce779ff4b58da99bf9e5241ae1212a29e5fe"
         key = Ed25519PrivateKey.from_str(aip80, strict=True)
-        assert str(key) == aip80
+        assert key.aip80() == aip80
 
     def test_aip80_formatting(self):
         key = Ed25519PrivateKey.from_str(
@@ -120,10 +120,14 @@ class TestEdgeCases:
         restored = Ed25519Signature.from_str(str(sig))
         assert sig == restored
 
-    def test_private_key_str(self):
+    def test_private_key_str_and_repr_are_redacted(self):
         k = Ed25519PrivateKey.generate()
-        s = str(k)
-        assert s.startswith("ed25519-priv-0x")
+        secret = k.hex()[2:]
+        for rendered in (str(k), repr(k), f"{k}", f"{k!r}", str([k])):
+            assert rendered == "Ed25519PrivateKey(<redacted>)" or "<redacted>" in rendered
+            assert secret not in rendered
+            assert "ed25519-priv-" not in rendered
+        assert k.aip80().startswith("ed25519-priv-0x")
 
     def test_public_key_str(self):
         k = Ed25519PrivateKey.generate()
@@ -208,3 +212,16 @@ class TestKeysModule:
 
         with pytest.raises(TypeError):
             parse_hex_input(12345, PrivateKeyVariant.ED25519)  # type: ignore[arg-type]
+
+
+class TestStrictHexParsing:
+    def test_public_key_and_signature_from_str_raise_sdk_errors(self):
+        import pytest
+
+        from aptos_sdk_v2.errors import InvalidKeyError, InvalidSignatureError
+
+        for bad in (" 0x" + "aa" * 32, "0x" + "aa" * 32 + "\n", "0xaa bb", "0xzz", "0xabc"):
+            with pytest.raises(InvalidKeyError):
+                Ed25519PublicKey.from_str(bad)
+            with pytest.raises(InvalidSignatureError):
+                Ed25519Signature.from_str(bad)

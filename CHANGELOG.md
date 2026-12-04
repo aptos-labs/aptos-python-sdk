@@ -4,6 +4,15 @@ All notable changes to the Aptos Python SDK will be captured in this file. This 
 
 ## Unreleased
 
+### Breaking changes
+
+- **[Breaking Change — v2 only]**: `str()` / `repr()` of `aptos_sdk.v2` private keys (`Ed25519PrivateKey`, `Secp256k1PrivateKey`, `SlhDsaSha2128sPrivateKey`) no longer return the AIP-80 secret; they now render as `<ClassName>(<redacted>)` so keys cannot leak through logs, f-strings, or tracebacks. Call `key.aip80()` (or `key.hex()`) explicitly to obtain the secret.
+- **[Breaking Change — v2 only]**: Key and signature hex parsing is now strict: surrounding or embedded whitespace, odd-length input, and non-hex characters are rejected, and `PublicKey.from_str` / `Signature.from_str` raise `InvalidKeyError` / `InvalidSignatureError` instead of a raw `ValueError` (both now also subclass `ValueError`, so existing `except ValueError` handlers keep working). `PrivateKey.from_hex(raw_bytes, strict=True)` now raises, since raw bytes cannot be AIP-80 compliant, and `strict=None` (the default) logs a warning recommending AIP-80 when given plain hex, matching the v1 SDK.
+
+### Changed
+
+- SLH-DSA-SHA2-128s (`aptos_sdk.v2`): pin the optional backend to `pqcrypto>=1.0.0,<1.1`, correct the module docs (`pqcrypto` 1.x is a Rust/PyO3 extension built on `backbone-sphincs`, not PQClean C bindings), document that signing is FIPS 205 hedged (randomized) because `pqcrypto` does not expose deterministic signing, and self-verify each produced signature against the derived public key (sub-millisecond) to catch a bad cached `PK.root` or backend fault.
+
 ### Added
 
 - Add SLH-DSA-SHA2-128s (post-quantum, AIP-137) signature support to `aptos_sdk.v2`, mirroring aptos-ts-sdk PR #802 and PR #1000: key generation, signing/verification, BCS (de)serialization (`AnyPublicKey` variant 5, `AnySignature` variant 4), AIP-80 private-key strings (`slh-dsa-sha2-128s-priv-...`), SingleKey authentication/address derivation, and `Account.generate_slh_dsa_sha2_128s()` (mnemonic key derivation is deferred until finalized). Signing/verification use the optional `pqcrypto` dependency (`pip install "aptos-sdk[slh-dsa-sha2-128s]"`); key handling and public-key derivation are standard-library only. The legacy v1 API is unchanged.

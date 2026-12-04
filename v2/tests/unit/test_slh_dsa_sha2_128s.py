@@ -204,7 +204,7 @@ class TestPrivateKey:
 
     def test_from_str_aip80(self):
         key = SlhDsaSha2128sPrivateKey.generate()
-        aip80 = str(key)
+        aip80 = key.aip80()
         assert aip80.startswith("slh-dsa-sha2-128s-priv-0x")
         restored = SlhDsaSha2128sPrivateKey.from_str(aip80, strict=True)
         assert key == restored

@@ -18,7 +18,7 @@ class TestPrivateKey:
     def test_from_str_aip80(self):
         aip80 = "secp256k1-priv-0x306fa009600e27c09d2659145ce1785249360dd5fb992da01a578fe67ed607f4"
         key = Secp256k1PrivateKey.from_str(aip80, strict=True)
-        assert str(key) == aip80
+        assert key.aip80() == aip80
 
     def test_aip80_formatting(self):
         key = Secp256k1PrivateKey.from_str(
@@ -115,10 +115,14 @@ class TestEdgeCases:
         restored = Secp256k1PrivateKey.from_hex(raw)
         assert k == restored
 
-    def test_private_key_str(self):
+    def test_private_key_str_and_repr_are_redacted(self):
         k = Secp256k1PrivateKey.generate()
-        s = str(k)
-        assert s.startswith("secp256k1-priv-0x")
+        secret = k.hex()[2:]
+        for rendered in (str(k), repr(k), f"{k}", f"{k!r}", str([k])):
+            assert rendered == "Secp256k1PrivateKey(<redacted>)" or "<redacted>" in rendered
+            assert secret not in rendered
+            assert "secp256k1-priv-" not in rendered
+        assert k.aip80().startswith("secp256k1-priv-0x")
 
     def test_invalid_public_key_length(self):
         import pytest
@@ -349,3 +353,16 @@ class TestSerialization:
         sig.serialize(ser)
         result = Secp256k1Signature.deserialize(Deserializer(ser.output()))
         assert sig == result
+
+
+class TestStrictHexParsing:
+    def test_public_key_and_signature_from_str_raise_sdk_errors(self):
+        import pytest
+
+        from aptos_sdk_v2.errors import InvalidKeyError, InvalidSignatureError
+
+        for bad in (" 0x" + "aa" * 32, "0x" + "aa" * 32 + "\n", "0xaa bb", "0xzz", "0xabc"):
+            with pytest.raises(InvalidKeyError):
+                Secp256k1PublicKey.from_str(bad)
+            with pytest.raises(InvalidSignatureError):
+                Secp256k1Signature.from_str(bad)

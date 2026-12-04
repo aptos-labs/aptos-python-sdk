@@ -78,12 +78,18 @@ class CryptoError(AptosError):
     """Base exception for cryptographic errors."""
 
 
-class InvalidKeyError(CryptoError):
-    """Raised when a cryptographic key is invalid or has an unexpected format."""
+class InvalidKeyError(CryptoError, ValueError):
+    """Raised when a cryptographic key is invalid or has an unexpected format.
+
+    Also a ``ValueError`` so pre-existing ``except ValueError`` handlers keep working.
+    """
 
 
-class InvalidSignatureError(CryptoError):
-    """Raised when a cryptographic signature is invalid."""
+class InvalidSignatureError(CryptoError, ValueError):
+    """Raised when a cryptographic signature is invalid.
+
+    Also a ``ValueError`` so pre-existing ``except ValueError`` handlers keep working.
+    """
 
 
 class InvalidMnemonicError(CryptoError):
