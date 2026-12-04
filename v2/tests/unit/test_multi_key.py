@@ -370,6 +370,27 @@ class TestSimulationAndSize:
         assert sizes == [64, 64, SlhDsaSha2128sSignature.LENGTH]
         assert all(b == 0 for b in simulation_signature(mk.public_keys[2]).data())
 
+    def test_simulation_signature_rejects_unknown_variant(self, mixed):
+        _, mk = mixed
+        pk = AnyPublicKey(mk.public_keys[0])
+        pk._variant = 2  # Secp256r1: reserved, not implemented here
+        with pytest.raises(InvalidKeyError, match="Unsupported AnyPublicKey variant"):
+            simulation_signature(pk)
+
+    def test_size_lower_bound_multi_byte_uleb128(self):
+        # Signer counts and bitmap lengths fit in one byte today; the helper
+        # must still size multi-byte ULEB128 values correctly.
+        from aptos_sdk_v2.crypto.multi_key import _uleb128_len
+
+        assert [_uleb128_len(v) for v in (0, 127, 128, 7856, 16384, 2**21)] == [
+            1,
+            1,
+            2,
+            2,
+            3,
+            4,
+        ]
+
     def test_public_key_simulation_prefers_non_slh(self, mixed):
         keys, mk = mixed
         sig = mk.simulation_signature()
