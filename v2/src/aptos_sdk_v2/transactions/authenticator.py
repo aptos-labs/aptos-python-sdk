@@ -6,6 +6,7 @@ from typing import Any
 
 from ..bcs import Deserializer, Serializer
 from ..crypto.ed25519 import Ed25519PublicKey, Ed25519Signature
+from ..crypto.multi_key import MultiKeyPublicKey, MultiKeySignature
 from ..crypto.single_key import AnyPublicKey, AnySignature
 from ..errors import BcsDeserializationError
 from ..types.account_address import AccountAddress
@@ -67,6 +68,46 @@ class SingleKeyAuthenticator:
         pub = deserializer.struct(AnyPublicKey)
         sig = deserializer.struct(AnySignature)
         return cls(pub, sig)
+
+    def serialize(self, serializer: Serializer) -> None:
+        serializer.struct(self.public_key)
+        serializer.struct(self.signature)
+
+
+class MultiKeyAuthenticator:
+    """K-of-N MultiKey authenticator (aptos-core ``MultiKeyAuthenticator``).
+
+    BCS: ``MultiKey || Vec<AnySignature> || BitVec``. Construction (and
+    therefore deserialization) rejects authenticators the chain can never
+    accept: signer indices outside the key set, fewer signatures than
+    ``signatures_required``, or a signature whose scheme does not match its
+    key.
+    """
+
+    __slots__ = ("public_key", "signature")
+
+    def __init__(self, public_key: MultiKeyPublicKey, signature: MultiKeySignature) -> None:
+        if not isinstance(public_key, MultiKeyPublicKey):
+            raise TypeError(f"Expected MultiKeyPublicKey, got {type(public_key).__name__}")
+        if not isinstance(signature, MultiKeySignature):
+            raise TypeError(f"Expected MultiKeySignature, got {type(signature).__name__}")
+        public_key.check_signature(signature)
+        self.public_key = public_key
+        self.signature = signature
+
+    def __eq__(self, other: object) -> bool:
+        if not isinstance(other, MultiKeyAuthenticator):
+            return NotImplemented
+        return self.public_key == other.public_key and self.signature == other.signature
+
+    def verify(self, data: bytes) -> bool:
+        return self.public_key.verify(data, self.signature)
+
+    @classmethod
+    def deserialize(cls, deserializer: Deserializer) -> MultiKeyAuthenticator:
+        public_key = MultiKeyPublicKey.deserialize(deserializer)
+        signature = MultiKeySignature.deserialize(deserializer)
+        return cls(public_key, signature)
 
     def serialize(self, serializer: Serializer) -> None:
         serializer.struct(self.public_key)
@@ -208,11 +249,16 @@ class AccountAuthenticator:
 
     __slots__ = ("variant", "authenticator")
 
-    def __init__(self, authenticator: Ed25519Authenticator | SingleKeyAuthenticator) -> None:
+    def __init__(
+        self,
+        authenticator: Ed25519Authenticator | SingleKeyAuthenticator | MultiKeyAuthenticator,
+    ) -> None:
         if isinstance(authenticator, Ed25519Authenticator):
             self.variant = AccountAuthenticator.ED25519
         elif isinstance(authenticator, SingleKeyAuthenticator):
             self.variant = AccountAuthenticator.SINGLE_KEY
+        elif isinstance(authenticator, MultiKeyAuthenticator):
+            self.variant = AccountAuthenticator.MULTI_KEY
         else:
             raise TypeError(f"Invalid authenticator type: {type(authenticator).__name__}")
         self.authenticator = authenticator
@@ -233,6 +279,8 @@ class AccountAuthenticator:
                 return cls(Ed25519Authenticator.deserialize(deserializer))
             case AccountAuthenticator.SINGLE_KEY:
                 return cls(SingleKeyAuthenticator.deserialize(deserializer))
+            case AccountAuthenticator.MULTI_KEY:
+                return cls(MultiKeyAuthenticator.deserialize(deserializer))
             case _:
                 raise BcsDeserializationError(f"Unknown AccountAuthenticator variant: {variant}")
 

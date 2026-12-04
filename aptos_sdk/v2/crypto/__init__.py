@@ -10,6 +10,7 @@ from .mnemonic import (
     generate_mnemonic,
     validate_mnemonic,
 )
+from .multi_key import MultiKey, MultiKeyPublicKey, MultiKeySignature
 from .secp256k1 import Secp256k1PrivateKey, Secp256k1PublicKey, Secp256k1Signature
 from .single_key import AnyPublicKey, AnyPublicKeyVariant, AnySignature, AnySignatureVariant
 from .slh_dsa_sha2_128s import (
@@ -28,6 +29,9 @@ __all__ = [
     "Ed25519PrivateKey",
     "Ed25519PublicKey",
     "Ed25519Signature",
+    "MultiKey",
+    "MultiKeyPublicKey",
+    "MultiKeySignature",
     "PrivateKey",
     "PrivateKeyVariant",
     "PublicKey",

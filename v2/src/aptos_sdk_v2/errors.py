@@ -56,6 +56,24 @@ class TransactionFailedError(TransactionError):
         super().__init__(f"Transaction {txn_hash} failed: {vm_status}")
 
 
+class TransactionTooLargeError(TransactionError):
+    """Raised before signing when a transaction cannot fit the on-chain size limit.
+
+    Aptos rejects signed transactions larger than 64 KiB
+    (``EXCEEDED_MAX_TRANSACTION_SIZE``); with ~7.9 KB per SLH-DSA-SHA2-128s
+    signature, a MultiKey signature can hold at most 8 of them.
+    """
+
+    def __init__(self, size_lower_bound: int, max_size: int, detail: str = "") -> None:
+        self.size_lower_bound = size_lower_bound
+        self.max_size = max_size
+        prefix = f"{detail}: " if detail else ""
+        super().__init__(
+            f"{prefix}the signed transaction would be at least {size_lower_bound} bytes, "
+            f"exceeding the {max_size}-byte maximum transaction size"
+        )
+
+
 # --- BCS errors ---
 
 

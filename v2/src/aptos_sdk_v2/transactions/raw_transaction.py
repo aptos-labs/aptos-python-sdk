@@ -7,14 +7,16 @@ import hashlib
 from ..bcs import Deserializer, Serializer
 from ..crypto.ed25519 import Ed25519PublicKey, Ed25519Signature
 from ..crypto.keys import PrivateKey, PublicKey, Signature
-from ..crypto.secp256k1 import Secp256k1PublicKey, Secp256k1Signature
+from ..crypto.multi_key import MultiKeyPublicKey, simulation_signature
+from ..crypto.secp256k1 import Secp256k1PublicKey
 from ..crypto.single_key import AnyPublicKey
-from ..crypto.slh_dsa_sha2_128s import SlhDsaSha2128sPublicKey, SlhDsaSha2128sSignature
+from ..crypto.slh_dsa_sha2_128s import SlhDsaSha2128sPublicKey
 from ..errors import BcsDeserializationError
 from ..types.account_address import AccountAddress
 from .authenticator import (
     AccountAuthenticator,
     Ed25519Authenticator,
+    MultiKeyAuthenticator,
     SingleKeyAuthenticator,
 )
 from .payload import TransactionPayload
@@ -36,31 +38,21 @@ def _sign_internal(keyed_data: bytes, key: PrivateKey) -> AccountAuthenticator:
 
 
 def _sign_simulated(keyed_data: bytes, key: PublicKey) -> AccountAuthenticator:
-    """Create a zero-signature authenticator for simulation."""
-    if isinstance(key, AnyPublicKey):
-        inner = key.inner
-        if isinstance(inner, Ed25519PublicKey):
-            return AccountAuthenticator(SingleKeyAuthenticator(key, Ed25519Signature(b"\x00" * 64)))
-        if isinstance(inner, Secp256k1PublicKey):
-            return AccountAuthenticator(
-                SingleKeyAuthenticator(key, Secp256k1Signature(b"\x00" * 64))
-            )
-        if isinstance(inner, SlhDsaSha2128sPublicKey):
-            return AccountAuthenticator(
-                SingleKeyAuthenticator(
-                    key, SlhDsaSha2128sSignature(b"\x00" * SlhDsaSha2128sSignature.LENGTH)
-                )
-            )
+    """Create a zero-signature authenticator for simulation.
+
+    Each placeholder signature has the real size for its scheme (7,856 bytes
+    for SLH-DSA-SHA2-128s) so simulated gas matches the real transaction. A
+    :class:`MultiKeyPublicKey` gets ``signatures_required`` placeholders for
+    the signer set :func:`preferred_signer_indices` picks (non-SLH keys first);
+    use ``MultiKeyAccount.sign_simulated`` to simulate a specific signer set.
+    """
+    if isinstance(key, MultiKeyPublicKey):
+        return AccountAuthenticator(MultiKeyAuthenticator(key, key.simulation_signature()))
     if isinstance(key, Ed25519PublicKey):
         return AccountAuthenticator(Ed25519Authenticator(key, Ed25519Signature(b"\x00" * 64)))
-    elif isinstance(key, Secp256k1PublicKey):
-        return AccountAuthenticator(SingleKeyAuthenticator(key, Secp256k1Signature(b"\x00" * 64)))
-    elif isinstance(key, SlhDsaSha2128sPublicKey):
-        return AccountAuthenticator(
-            SingleKeyAuthenticator(
-                key, SlhDsaSha2128sSignature(b"\x00" * SlhDsaSha2128sSignature.LENGTH)
-            )
-        )
+    if isinstance(key, AnyPublicKey | Secp256k1PublicKey | SlhDsaSha2128sPublicKey):
+        any_key = AnyPublicKey(key)
+        return AccountAuthenticator(SingleKeyAuthenticator(any_key, simulation_signature(any_key)))
     raise NotImplementedError(f"Unsupported key type for simulation: {type(key).__name__}")
 
 

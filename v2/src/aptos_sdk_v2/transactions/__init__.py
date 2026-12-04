@@ -6,6 +6,7 @@ from .authenticator import (
     Ed25519Authenticator,
     FeePayerAuthenticator,
     MultiAgentAuthenticator,
+    MultiKeyAuthenticator,
     SingleKeyAuthenticator,
     SingleSenderAuthenticator,
 )
@@ -37,6 +38,7 @@ __all__ = [
     "ModuleId",
     "MultiAgentAuthenticator",
     "MultiAgentRawTransaction",
+    "MultiKeyAuthenticator",
     "RawTransaction",
     "Script",
     "ScriptArgument",

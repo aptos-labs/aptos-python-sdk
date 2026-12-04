@@ -42,6 +42,7 @@ asyncio.run(main())
 - **Ed25519, Secp256k1 & SLH-DSA-SHA2-128s** — all key types work identically for signing and submitting; the post-quantum scheme (AIP-137) needs the optional `pqcrypto` backend (`pip install "aptos-sdk-v2[slh-dsa-sha2-128s]"`)
 - **BIP-39 mnemonic** — generate, validate, and derive accounts from mnemonic phrases
 - **Coin & Fungible Asset APIs** — transfer and query balances using either the Coin or FA module
+- **MultiKey (K-of-N) accounts** — mix Ed25519, Secp256k1 and SLH-DSA-SHA2-128s keys in one account
 - **Multi-agent transactions** — multiple signers on a single transaction
 - **Fee-payer (sponsored) transactions** — a third party pays gas fees
 - **Orderless transactions** — replay-protection nonce instead of sequence numbers
@@ -169,6 +170,34 @@ Common serializer methods: `Serializer.struct`, `Serializer.u8`, `Serializer.u16
 
 Multiple parties sign a single transaction. See [`examples/multi_agent_transfer.py`](examples/multi_agent_transfer.py).
 
+### MultiKey (K-of-N, mixed key types)
+
+A `MultiKeyAccount` holds any subset of the member private keys of a
+`MultiKeyPublicKey` (up to 32 keys of any supported type) and signs with
+`signatures_required` of them. Its address uses authentication scheme `0x03`.
+
+```python
+from aptos_sdk_v2 import MultiKeyAccount
+from aptos_sdk_v2.crypto import Ed25519PrivateKey, MultiKeyPublicKey, SlhDsaSha2128sPrivateKey
+
+keys = [Ed25519PrivateKey.generate(), SlhDsaSha2128sPrivateKey.generate()]
+multi_key = MultiKeyPublicKey([k.public_key() for k in keys], signatures_required=1)
+account = MultiKeyAccount(multi_key, keys)
+
+auth = account.sign_transaction(raw_txn)               # default signers (non-SLH preferred)
+auth = account.sign_transaction(raw_txn, indices=[1])  # explicitly sign with the SLH-DSA key
+await aptos.transaction.sign_and_submit(raw_txn, account)
+await aptos.transaction.simulate(raw_txn, multi_key)   # correctly sized zero signatures
+```
+
+`sign_transaction` also accepts `MultiAgentRawTransaction` and
+`FeePayerRawTransaction`, so a MultiKey account can be a sender, secondary
+signer, or fee payer. SLH-DSA-SHA2-128s signatures are 7,856 bytes, so at most
+8 fit in Aptos's 64 KiB transaction limit: signing with more raises
+`TransactionTooLargeError` before any signing work, and an account whose every
+possible signer set is too large is rejected at construction. See
+[`examples/multi_key_transfer.py`](examples/multi_key_transfer.py).
+
 ### Fee-Payer (Sponsored)
 
 A third party pays the gas fees. See [`examples/sponsored_transaction.py`](examples/sponsored_transaction.py).
@@ -207,6 +236,7 @@ except AptosError as e:
 | [`transfer_apt.py`](examples/transfer_apt.py) | Basic APT transfer between two accounts |
 | [`different_key_types.py`](examples/different_key_types.py) | Ed25519 vs Secp256k1 account creation and transfers |
 | [`multi_agent_transfer.py`](examples/multi_agent_transfer.py) | Multi-agent transaction with two signers |
+| [`multi_key_transfer.py`](examples/multi_key_transfer.py) | 2-of-3 MultiKey account mixing Ed25519, Secp256k1 and SLH-DSA |
 | [`sponsored_transaction.py`](examples/sponsored_transaction.py) | Fee-payer sponsored transaction |
 | [`orderless_transfer.py`](examples/orderless_transfer.py) | Orderless transaction with replay-protection nonce |
 | [`batch_orderless_transfers.py`](examples/batch_orderless_transfers.py) | Parallel orderless transfers |

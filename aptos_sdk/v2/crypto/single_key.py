@@ -61,6 +61,11 @@ class AnyPublicKey(PublicKey):
     def inner(self) -> PublicKey:
         return self._inner
 
+    @property
+    def variant(self) -> int:
+        """The ``AnyPublicKey`` BCS variant tag (see :class:`AnyPublicKeyVariant`)."""
+        return self._variant
+
     def to_crypto_bytes(self) -> bytes:
         ser = Serializer()
         self.serialize(ser)
@@ -121,6 +126,11 @@ class AnySignature(Signature):
     @property
     def inner(self) -> Signature:
         return self._inner
+
+    @property
+    def variant(self) -> int:
+        """The ``AnySignature`` BCS variant tag (see :class:`AnySignatureVariant`)."""
+        return self._variant
 
     def data(self) -> bytes:
         return self._inner.data()
