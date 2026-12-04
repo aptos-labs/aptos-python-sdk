@@ -40,9 +40,10 @@ jobs:
       - name: Verify v2 imports from main package
         run: |
           uv run python -c "
-          from aptos_sdk.v2 import Account, Aptos, AptosConfig, Network, __version__
+          from aptos_sdk.v2 import Account, Aptos, AptosConfig, MultiKeyAccount, Network, __version__
           from aptos_sdk.v2.bcs import Serializer, Deserializer
           from aptos_sdk.v2.crypto.ed25519 import Ed25519PrivateKey
+          from aptos_sdk.v2.crypto.multi_key import MultiKeyPublicKey
           from aptos_sdk.v2.crypto.secp256k1 import Secp256k1PrivateKey
           from aptos_sdk.v2.crypto.slh_dsa_sha2_128s import SlhDsaSha2128sPrivateKey
           from aptos_sdk.v2.transactions import EntryFunction, TransactionPayload
