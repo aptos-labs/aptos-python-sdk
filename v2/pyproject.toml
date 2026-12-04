@@ -36,10 +36,10 @@ Changelog = "https://github.com/aptos-labs/aptos-python-sdk/releases"
 
 [project.optional-dependencies]
 slh-dsa-sha2-128s = [
-    "pqcrypto>=1.0.0,<2",
+    "pqcrypto>=1.0.0,<1.1",
 ]
 dev = [
-    "pqcrypto>=1.0.0,<2",
+    "pqcrypto>=1.0.0,<1.1",
     "pytest>=9.2.0,<10",
     "pytest-asyncio>=1.5.0,<2",
     "pytest-cov>=7.1.0,<8",

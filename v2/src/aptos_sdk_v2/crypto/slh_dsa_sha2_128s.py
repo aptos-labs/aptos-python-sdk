@@ -11,13 +11,23 @@ Implements the post-quantum scheme added by AIP-137, matching
 * mnemonic key derivation is deferred until finalized
 
 Signing and verification are delegated to the optional ``pqcrypto``
-dependency (PQClean-backed C bindings, abi3 wheels). Install it with
+dependency. ``pqcrypto`` 1.x is a Rust extension (PyO3, abi3 wheels) built on
+Backbone's ``backbone-sphincs`` crate; it is *not* the older PQClean-backed C
+bindings. Install it with
 ``pip install "aptos-sdk[slh-dsa-sha2-128s]"`` (or
 ``pip install "aptos-sdk-v2[slh-dsa-sha2-128s]"`` for the standalone v2
 package). Key handling, BCS (de)serialization, address derivation, and
 deriving the public key from the 48-byte seed value only use core SDK
 dependencies, so this module can be imported (and on-chain data decoded)
 without ``pqcrypto`` installed.
+
+Signatures produced here use the FIPS 205 *hedged* (randomized) variant:
+``pqcrypto``'s ``sign`` API does not expose the deterministic variant
+(``opt_rand = PK.seed``) used by aptos-core and the shared cross-SDK vector,
+so signing the same message twice yields different, equally valid,
+signatures. The on-chain verifier accepts both variants (verification is
+identical), so this does not affect transaction validity; it only means the
+SDK cannot reproduce ``deterministic_signature_hex`` byte-for-byte.
 """
 
 from __future__ import annotations
@@ -166,9 +176,23 @@ class SlhDsaSha2128sPrivateKey(PrivateKeyBase):
         return SlhDsaSha2128sPublicKey(public_key)
 
     def sign(self, data: bytes) -> SlhDsaSha2128sSignature:
-        secret_key, _ = self._derive_keys()
-        signature = _load_pqcrypto().sign(secret_key, data)
-        return SlhDsaSha2128sSignature(bytes(signature))
+        secret_key, public_key = self._derive_keys()
+        backend = _load_pqcrypto()
+        signature = bytes(backend.sign(secret_key, data))
+        # Self-check: PK.root is derived in pure Python and cached in the
+        # 64-byte secret key handed to the backend. A wrong root would make the
+        # backend emit signatures that never verify on-chain. Verifying is
+        # ~1000x cheaper than signing for SLH-DSA-SHA2-128s (sub-millisecond vs
+        # ~250 ms), so check every signature against the derived public key;
+        # this also catches backend faults before a bad signature is submitted.
+        try:
+            backend.verify(public_key, data, signature)
+        except Exception as exc:
+            raise InvalidKeyError(
+                "SLH-DSA-SHA2-128s self-check failed: the produced signature does not "
+                "verify against the derived public key"
+            ) from exc
+        return SlhDsaSha2128sSignature(signature)
 
     @classmethod
     def deserialize(cls, deserializer: Deserializer) -> SlhDsaSha2128sPrivateKey:
