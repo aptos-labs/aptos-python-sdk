@@ -7,7 +7,6 @@ from .mnemonic import (
     DEFAULT_DERIVATION_PATH,
     derive_ed25519_private_key,
     derive_secp256k1_private_key,
-    derive_slh_dsa_sha2_128s_private_key,
     generate_mnemonic,
     validate_mnemonic,
 )
@@ -41,7 +40,6 @@ __all__ = [
     "SlhDsaSha2128sSignature",
     "derive_ed25519_private_key",
     "derive_secp256k1_private_key",
-    "derive_slh_dsa_sha2_128s_private_key",
     "generate_mnemonic",
     "validate_mnemonic",
 ]

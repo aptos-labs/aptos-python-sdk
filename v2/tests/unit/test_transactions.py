@@ -3,6 +3,8 @@
 from aptos_sdk_v2.bcs import Deserializer, Serializer
 from aptos_sdk_v2.crypto.authentication_key import AuthenticationKey
 from aptos_sdk_v2.crypto.ed25519 import Ed25519PrivateKey
+from aptos_sdk_v2.crypto.secp256k1 import Secp256k1PrivateKey
+from aptos_sdk_v2.crypto.single_key import AnyPublicKey
 from aptos_sdk_v2.transactions.authenticator import Authenticator, MultiAgentAuthenticator
 from aptos_sdk_v2.transactions.payload import (
     EntryFunction,
@@ -411,6 +413,17 @@ class TestRawTransactionExtras:
         raw = RawTransaction(addr, 0, TransactionPayload(payload), 2000, 0, 999999, 4)
         auth = raw.sign_simulated(key.public_key())
         assert auth.variant == 2  # SINGLE_KEY
+
+    def test_sign_simulated_any_public_key_ed25519_and_secp256k1(self):
+        addr = AccountAddress.from_str("0x1")
+        payload = EntryFunction.natural("0x1::coin", "transfer", [], [])
+        raw = RawTransaction(addr, 0, TransactionPayload(payload), 2000, 0, 999999, 4)
+
+        ed_auth = raw.sign_simulated(AnyPublicKey(Ed25519PrivateKey.generate().public_key()))
+        assert ed_auth.variant == 2  # SINGLE_KEY
+
+        secp_auth = raw.sign_simulated(AnyPublicKey(Secp256k1PrivateKey.generate().public_key()))
+        assert secp_auth.variant == 2  # SINGLE_KEY
 
     def test_sign_secp256k1(self):
         from aptos_sdk_v2.crypto.secp256k1 import Secp256k1PrivateKey
