@@ -128,11 +128,12 @@ def derive_slh_dsa_sha2_128s_private_key(
     phrase: str,
     path: str = DEFAULT_DERIVATION_PATH,
 ) -> SlhDsaSha2128sPrivateKey:
-    """Derive an SLH-DSA-SHA2-128s private key from a mnemonic phrase.
+    """Derive an SLH-DSA-SHA2-128s private key from a BIP-39 English mnemonic phrase.
 
-    Uses the custom, non-standard SLIP-0010 derivation from the TS SDK
+    Uses the SLIP-0010-style derivation described in AIP-137
     (``"SLH-DSA-SHA2-128s seed"`` as the HMAC key): requires hardened BIP-44
-    format ``m/44'/637'/a'/c'/i'``.
+    format ``m/44'/637'/a'/c'/i'`` and validates against the BIP-39 English
+    wordlist and checksum.
     """
     try:
         return SlhDsaSha2128sPrivateKey.from_derivation_path(path, phrase)

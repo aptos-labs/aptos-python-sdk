@@ -12,8 +12,6 @@ Vectors:
   signatures produced here verify there.
 """
 
-import unicodedata
-
 import pytest
 
 from aptos_sdk_v2 import Account
@@ -392,23 +390,57 @@ class TestHdDerivation:
             assert str(key) == "SlhDsaSha2128sPrivateKey(<redacted>)"
             assert repr(key) == "SlhDsaSha2128sPrivateKey(<redacted>)"
 
-    def test_from_derivation_path_rejects_invalid_mnemonic(self):
-        with pytest.raises(InvalidMnemonicError):
-            SlhDsaSha2128sPrivateKey.from_derivation_path(
-                "m/44'/637'/0'/0'/0'", "not a valid mnemonic phrase"
-            )
-
-    def test_from_derivation_path_nfkd_normalization(self):
-        french_mnemonic = (
-            "abrasif agr\xe9able d\xe9dale abusif appuyer indexer "
-            "acompte bolide abrasif agr\xe9able d\xe9dale achat"
+    def test_from_derivation_path_normalizes_whitespace_and_case(self):
+        canonical = (
+            "shoot island position soft burden budget tooth cruel issue economy destroy above"
         )
-        nfc = unicodedata.normalize("NFC", french_mnemonic)
-        nfd = unicodedata.normalize("NFD", french_mnemonic)
-        assert nfc != nfd
-        k_nfc = SlhDsaSha2128sPrivateKey.from_derivation_path("m/44'/637'/0'/0'/0'", nfc)
-        k_nfd = SlhDsaSha2128sPrivateKey.from_derivation_path("m/44'/637'/0'/0'/0'", nfd)
-        assert k_nfc == k_nfd
+        expected = SlhDsaSha2128sPrivateKey.from_derivation_path("m/44'/637'/0'/0'/0'", canonical)
+        for variant in (
+            f"  {canonical.upper().replace(' ', '   ')}  ",
+            f"\t{canonical.replace(' ', '\n\t ')}\n",
+        ):
+            derived = SlhDsaSha2128sPrivateKey.from_derivation_path("m/44'/637'/0'/0'/0'", variant)
+            assert derived == expected
+
+    @pytest.mark.parametrize(
+        "bad_mnemonic",
+        [
+            # 12 valid English BIP-39 words with an invalid checksum ("above" -> "abandon")
+            "shoot island position soft burden budget tooth cruel issue economy destroy abandon",
+            # Unknown word not in the BIP-39 English wordlist
+            "shoot island position soft burden budget tooth cruel issue economy destroy notaword",
+            # Wrong word counts (11 words, 13 words, 1 word)
+            "shoot island position soft burden budget tooth cruel issue economy destroy",
+            "shoot island position soft burden budget tooth cruel issue economy destroy above above",
+            "abandon",
+            # Empty / whitespace-only inputs
+            "",
+            "   ",
+            "\t\n ",
+            # Non-English BIP-39 mnemonic (valid French BIP-39 phrase)
+            (
+                "abrasif agr\xe9able d\xe9dale abusif appuyer indexer "
+                "acompte bolide abrasif agr\xe9able d\xe9dale achat"
+            ),
+            # Arbitrary invalid phrase
+            "alpha beta gamma delta epsilon",
+        ],
+    )
+    def test_from_derivation_path_rejects_invalid_mnemonics_without_leaking(self, bad_mnemonic):
+        path = "m/44'/637'/0'/0'/0'"
+        words = [w for w in bad_mnemonic.split() if len(w) > 2]
+        for call in (
+            lambda: SlhDsaSha2128sPrivateKey.from_derivation_path(path, bad_mnemonic),
+            lambda: derive_slh_dsa_sha2_128s_private_key(bad_mnemonic, path),
+            lambda: Account.from_mnemonic(bad_mnemonic, path, slh_dsa_sha2_128s=True),
+        ):
+            with pytest.raises(
+                InvalidMnemonicError, match="^Invalid BIP-39 mnemonic phrase$"
+            ) as exc:
+                call()
+            err_msg = str(exc.value)
+            for word in words:
+                assert word not in err_msg
 
     @pytest.mark.parametrize(
         "bad_path",
@@ -430,6 +462,7 @@ class TestHdDerivation:
             "m/44'/637'/0'/0'/-1'",
             "m/44'/637'/0'/0'/+1'",
             f"m/44'/637'/{0x80000000}'/0'/0'",
+            "m/44'/637'/9007199254740992'/0'/0'",
             "m/44'/637'/x'/0'/0'",
             "m/44'/637'/ 0'/0'/0'",
             "m/44'/637'/1_0'/0'/0'",

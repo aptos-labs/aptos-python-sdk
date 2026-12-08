@@ -37,7 +37,7 @@ import hmac
 import secrets
 from typing import Any
 
-from bip_utils import Bip39MnemonicValidator, Bip39SeedGenerator
+from bip_utils import Bip39Languages, Bip39MnemonicValidator, Bip39SeedGenerator
 
 from ..bcs import Deserializer, Serializer
 from ..errors import InvalidKeyError, InvalidMnemonicError, InvalidSignatureError
@@ -158,6 +158,7 @@ class SlhDsaSha2128sPrivateKey(PrivateKeyBase):
     """SLH-DSA-SHA2-128s private key (48-byte three-seeds representation)."""
 
     LENGTH = 48
+    # Note: This is not standardized but is described in AIP-137.
     SLIP_0010_SEED = "SLH-DSA-SHA2-128s seed"
     __slots__ = ("_public_key_bytes", "_secret_key", "_three_seeds")
 
@@ -220,15 +221,17 @@ class SlhDsaSha2128sPrivateKey(PrivateKeyBase):
                 key, chain_code = _hmac_sha512(
                     chain_code, b"\x00" + key + (index + _HARDENED_OFFSET).to_bytes(4, "big")
                 )
+        # See [AIP-137](https://github.com/aptos-foundation/AIPs/blob/main/aips/aip-137-post-quantum-aptos-accounts-via-slh-dsa-sha2-128s.md#support-for-slip-0010-hd-wallets) for why it is okay to rely partially on the chain code here.  # noqa: E501
         return cls(key + chain_code[:_N])
 
     @classmethod
     def from_derivation_path(cls, path: str, mnemonic: str) -> SlhDsaSha2128sPrivateKey:
-        """Derive from a BIP-39 mnemonic phrase and a hardened Aptos BIP-44 path."""
-        if not Bip39MnemonicValidator().IsValid(mnemonic):
-            raise InvalidMnemonicError("Invalid mnemonic phrase")
+        """Derive from a BIP-39 English mnemonic phrase and a hardened Aptos BIP-44 path."""
+        normalized_mnemonic = " ".join(mnemonic.split()).lower()
+        if not Bip39MnemonicValidator(Bip39Languages.ENGLISH).IsValid(normalized_mnemonic):
+            raise InvalidMnemonicError("Invalid BIP-39 mnemonic phrase")
         _validate_aptos_derivation_path(path)
-        seed = Bip39SeedGenerator(mnemonic).Generate()
+        seed = Bip39SeedGenerator(normalized_mnemonic, Bip39Languages.ENGLISH).Generate()
         return cls.from_derivation_path_inner(path, seed)
 
     def hex(self) -> str:
