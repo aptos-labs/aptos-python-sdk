@@ -4,9 +4,15 @@ All notable changes to the Aptos Python SDK will be captured in this file. This 
 
 ## Unreleased
 
+## 0.13.1 (2026-12-08)
+
 ### Added
 
-- Restore SLIP-0010/BIP-44 mnemonic key derivation for SLH-DSA-SHA2-128s in `aptos_sdk.v2` (`SlhDsaSha2128sPrivateKey.SLIP_0010_SEED`, `SlhDsaSha2128sPrivateKey.from_derivation_path`, `SlhDsaSha2128sPrivateKey.from_derivation_path_inner`, `derive_slh_dsa_sha2_128s_private_key`, and `Account.from_mnemonic(..., slh_dsa_sha2_128s=True)`), with strict BIP-39 English wordlist and checksum validation, matching `aptos-ts-sdk` PR #1003.
+- Restore SLIP-0010/BIP-44 mnemonic key derivation for SLH-DSA-SHA2-128s in `aptos_sdk.v2` (`SlhDsaSha2128sPrivateKey.SLIP_0010_SEED`, `SlhDsaSha2128sPrivateKey.from_derivation_path`, `SlhDsaSha2128sPrivateKey.from_derivation_path_inner`, `derive_slh_dsa_sha2_128s_private_key`, and `Account.from_mnemonic(..., slh_dsa_sha2_128s=True)`), with strict BIP-39 English wordlist and checksum validation, matching `aptos-ts-sdk` PR #1003 (#156).
+
+### Changed
+
+- Bump `aptos_sdk.v2` (`aptos-sdk-v2`) version to `0.2.1`.
 
 ## 0.13.0 (2026-12-04)
 
