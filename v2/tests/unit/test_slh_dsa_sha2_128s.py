@@ -1,29 +1,35 @@
 """Unit tests for SLH-DSA-SHA2-128s cryptography (AIP-137).
 
 Vectors:
+* HD-derivation vectors are ported from aptos-ts-sdk PR #802 / PR #1003
+  (``tests/unit/hdKey.test.ts``).
 * The public-key / signature vector for the fixed 48-byte seed below was
   cross-verified against two independent FIPS 205 implementations
   (``pqcrypto``, a Rust extension built on ``backbone-sphincs``, and the
   pure-Python ``slh-dsa`` package) and matches
-  the shared cross-SDK fixture (aptos-ts-sdk PR #802 / PR #1000):
+  the shared cross-SDK fixture (aptos-ts-sdk PR #802 / PR #1003):
   the signature was produced by ``slh-dsa`` and must verify here, and
   signatures produced here verify there.
 """
 
+import unicodedata
+
 import pytest
 
-import aptos_sdk_v2.crypto as crypto_mod
 from aptos_sdk_v2 import Account
 from aptos_sdk_v2.bcs import Deserializer, Serializer
-from aptos_sdk_v2.crypto import mnemonic as mnemonic_mod
-from aptos_sdk_v2.crypto.mnemonic import generate_mnemonic
+from aptos_sdk_v2.crypto import (
+    AuthenticationKey,
+    derive_slh_dsa_sha2_128s_private_key,
+    generate_mnemonic,
+)
 from aptos_sdk_v2.crypto.single_key import AnyPublicKey
 from aptos_sdk_v2.crypto.slh_dsa_sha2_128s import (
     SlhDsaSha2128sPrivateKey,
     SlhDsaSha2128sPublicKey,
     SlhDsaSha2128sSignature,
 )
-from aptos_sdk_v2.errors import InvalidKeyError, InvalidSignatureError
+from aptos_sdk_v2.errors import InvalidKeyError, InvalidMnemonicError, InvalidSignatureError
 from aptos_sdk_v2.transactions import RawTransaction
 from aptos_sdk_v2.transactions.authenticator import AccountAuthenticator
 
@@ -299,22 +305,143 @@ class TestSignAndVerify:
             SlhDsaSha2128sSignature.from_str("0x" + "aa" * 10)
 
 
-class TestKeyDerivationUnsupported:
-    """Mnemonic / HD key derivation is deferred until finalized (aptos-ts-sdk#1000)."""
+class TestHdDerivation:
+    """Vectors ported from aptos-ts-sdk PR #802 / PR #1003 hdKey.test.ts."""
 
-    def test_private_key_has_no_derivation_api(self):
-        assert not hasattr(SlhDsaSha2128sPrivateKey, "from_derivation_path")
-        assert not hasattr(SlhDsaSha2128sPrivateKey, "from_derivation_path_inner")
-        assert not hasattr(SlhDsaSha2128sPrivateKey, "SLIP_0010_SEED")
+    SEED = bytes.fromhex("000102030405060708090a0b0c0d0e0f")
+    VECTORS = [
+        (
+            "m",
+            "53c14b2681fcca8600d3ac7ce3459d6ceece7abc0a3b4c0376fc845c1b6503d6"
+            "6c5107d9484171c02f9eb0409849fceb",
+        ),
+        (
+            "m/0'",
+            "473049c70d5414379363b94f52de6b194c9f1651cb6a11b80cfee19f6ca67975"
+            "201cdbec137ff57e2e9cd434fca0680d",
+        ),
+        (
+            "m/0'/1'",
+            "b609bf21df9baae65045e2bb8c200e97fbf86201f58e4187197a60bfc827158e"
+            "6ba452ffe50f57849c022b24d01ac123",
+        ),
+        (
+            "m/0'/1'/2'",
+            "60b55f07c62916f7f27a96be371a9e87adedb9acabd84d25c41e8aa5c8c326e2"
+            "e64024132f8833181bc2ab008541ef2b",
+        ),
+        (
+            "m/0'/1'/2'/2'",
+            "fb7242320fc3bc620587cfdfa54c2abed7d034f6c616ade3a9ad1780a099b268"
+            "ed7a5bea0297711e997ff199b24bb82b",
+        ),
+        (
+            "m/0'/1'/2'/2'/1000000000'",
+            "c72d4e3fb352a785aa375be20e0767ae20edbce1e18de90e0ea6e9d1677d17e8"
+            "4a410bb833bf091655dfabde17cc2011",
+        ),
+    ]
 
-    def test_mnemonic_module_has_no_slh_dsa_derivation(self):
-        assert not hasattr(mnemonic_mod, "derive_slh_dsa_sha2_128s_private_key")
-        assert not hasattr(crypto_mod, "derive_slh_dsa_sha2_128s_private_key")
+    @pytest.mark.parametrize("path,expected", VECTORS)
+    def test_vectors(self, path, expected):
+        key = SlhDsaSha2128sPrivateKey.from_derivation_path_inner(path, self.SEED)
+        assert key.hex() == f"0x{expected}"
 
-    def test_account_from_mnemonic_rejects_slh_dsa_kwarg(self):
+    def test_non_hardened_path_rejected(self):
+        with pytest.raises(InvalidKeyError, match="hardened"):
+            SlhDsaSha2128sPrivateKey.from_derivation_path_inner("m/0", self.SEED)
+
+    def test_invalid_path_rejected(self):
+        bad_paths = [
+            "",
+            "x/0'",
+            "m/x'",
+            "m/-1'",
+            "m/+1'",
+            "m/'",
+            "m/ 1'",
+            "m/1_0'",
+            "m/\u0661'",
+            "m/0h",
+            "m/0'/",
+            f"m/{0x80000000}'",
+        ]
+        for bad_path in bad_paths:
+            with pytest.raises(InvalidKeyError):
+                SlhDsaSha2128sPrivateKey.from_derivation_path_inner(bad_path, self.SEED)
+
+    def test_from_derivation_path_mnemonic(self):
         phrase = generate_mnemonic()
-        with pytest.raises(TypeError):
-            Account.from_mnemonic(phrase, slh_dsa_sha2_128s=True)  # type: ignore[call-arg]
+        a = SlhDsaSha2128sPrivateKey.from_derivation_path("m/44'/637'/0'/0'/0'", phrase)
+        b = SlhDsaSha2128sPrivateKey.from_derivation_path("m/44'/637'/0'/0'/0'", phrase)
+        c = SlhDsaSha2128sPrivateKey.from_derivation_path("m/44'/637'/1'/0'/0'", phrase)
+        max_idx = SlhDsaSha2128sPrivateKey.from_derivation_path(
+            f"m/44'/637'/{0x7FFFFFFF}'/0'/0'", phrase
+        )
+        assert a == b
+        assert a != c
+        assert len(bytes.fromhex(max_idx.hex()[2:])) == SlhDsaSha2128sPrivateKey.LENGTH
+
+    def test_from_derivation_path_lazy_and_redacted(self):
+        phrase = "shoot island position soft burden budget tooth cruel issue economy destroy above"
+        derived = SlhDsaSha2128sPrivateKey.from_derivation_path("m/44'/637'/0'/0'/0'", phrase)
+        inner = SlhDsaSha2128sPrivateKey.from_derivation_path_inner("m/0'", self.SEED)
+        for key in (derived, inner):
+            assert key._secret_key is None
+            assert key._public_key_bytes is None
+            assert str(key) == "SlhDsaSha2128sPrivateKey(<redacted>)"
+            assert repr(key) == "SlhDsaSha2128sPrivateKey(<redacted>)"
+
+    def test_from_derivation_path_rejects_invalid_mnemonic(self):
+        with pytest.raises(InvalidMnemonicError):
+            SlhDsaSha2128sPrivateKey.from_derivation_path(
+                "m/44'/637'/0'/0'/0'", "not a valid mnemonic phrase"
+            )
+
+    def test_from_derivation_path_nfkd_normalization(self):
+        french_mnemonic = (
+            "abrasif agr\xe9able d\xe9dale abusif appuyer indexer "
+            "acompte bolide abrasif agr\xe9able d\xe9dale achat"
+        )
+        nfc = unicodedata.normalize("NFC", french_mnemonic)
+        nfd = unicodedata.normalize("NFD", french_mnemonic)
+        assert nfc != nfd
+        k_nfc = SlhDsaSha2128sPrivateKey.from_derivation_path("m/44'/637'/0'/0'/0'", nfc)
+        k_nfd = SlhDsaSha2128sPrivateKey.from_derivation_path("m/44'/637'/0'/0'/0'", nfd)
+        assert k_nfc == k_nfd
+
+    @pytest.mark.parametrize(
+        "bad_path",
+        [
+            "m",
+            "m/0'",
+            "m/44'/637'/0'/0'",
+            "m/44'/637'/0'/0'/0'/0'",
+            "m/44'/638'/0'/0'/0'",
+            "m/45'/637'/0'/0'/0'",
+            "m/44'/637'/0'/0'/0",
+            "m/44'/637'/0'/0/0'",
+            "m/44/637'/0'/0'/0'",
+            "m/44'/637'/0h/0'/0'",
+            "m/44'/637'/-1'/0'/0'",
+            "m/44'/637'/+1'/0'/0'",
+            "m/44'/637'/0'/-1'/0'",
+            "m/44'/637'/0'/+1'/0'",
+            "m/44'/637'/0'/0'/-1'",
+            "m/44'/637'/0'/0'/+1'",
+            f"m/44'/637'/{0x80000000}'/0'/0'",
+            "m/44'/637'/x'/0'/0'",
+            "m/44'/637'/ 0'/0'/0'",
+            "m/44'/637'/1_0'/0'/0'",
+            "m/44'/637'/0'/0'/0'\n",
+        ],
+    )
+    def test_from_derivation_path_enforces_aptos_hardened_bip44(self, bad_path):
+        phrase = "shoot island position soft burden budget tooth cruel issue economy destroy above"
+        with pytest.raises(InvalidKeyError):
+            SlhDsaSha2128sPrivateKey.from_derivation_path(bad_path, phrase)
+        with pytest.raises(InvalidMnemonicError):
+            derive_slh_dsa_sha2_128s_private_key(phrase, bad_path)
 
 
 class TestSingleKeyWrappers:
@@ -371,13 +498,26 @@ class TestAccountIntegration:
         assert account.address == expected
 
     def test_from_private_key_and_authentication_key(self):
-        from aptos_sdk_v2 import Account
-        from aptos_sdk_v2.crypto.authentication_key import AuthenticationKey
-
         key = SlhDsaSha2128sPrivateKey(FIXED_SEEDS)
         account = Account.from_private_key(key)
         direct = AuthenticationKey.from_public_key(key.public_key()).account_address()
         assert account.address == direct
+
+    def test_from_mnemonic(self):
+        phrase = generate_mnemonic()
+        account = Account.from_mnemonic(phrase, slh_dsa_sha2_128s=True)
+        assert account.private_key == derive_slh_dsa_sha2_128s_private_key(phrase)
+        with pytest.raises(ValueError, match="Only one"):
+            Account.from_mnemonic(phrase, secp256k1=True, slh_dsa_sha2_128s=True)
+
+    def test_derive_from_mnemonic_rejects_bad_inputs(self):
+        with pytest.raises(InvalidMnemonicError):
+            derive_slh_dsa_sha2_128s_private_key("not a valid mnemonic phrase")
+        phrase = generate_mnemonic()
+        with pytest.raises(InvalidMnemonicError):
+            derive_slh_dsa_sha2_128s_private_key(phrase, "m/44'/637'/0'/0'/0")
+        with pytest.raises(InvalidMnemonicError):
+            derive_slh_dsa_sha2_128s_private_key(phrase, "m/44'/637'/x'/0'/0'")
 
     def test_sign_transaction_single_sender(self):
         from aptos_sdk_v2 import Account
@@ -556,8 +696,26 @@ class TestCrossSdkFixture:
         assert str(auth_key.account_address()) == vec["address"]
         assert str(Account.from_private_key(priv).address) == vec["address"]
 
-    def test_fixture_has_no_mnemonic_vector(self):
-        assert "mnemonic_vector" not in self._load_fixture()
+    def test_mnemonic_vector(self):
+        vec = self._load_fixture()["mnemonic_vector"]
+        priv = SlhDsaSha2128sPrivateKey.from_derivation_path(vec["path"], vec["mnemonic"])
+        assert priv == derive_slh_dsa_sha2_128s_private_key(vec["mnemonic"], vec["path"])
+        assert priv.hex() == f"0x{vec['seed_hex']}"
+
+        pub = priv.public_key()
+        assert pub.to_crypto_bytes().hex() == vec["public_key_hex"]
+
+        ser = Serializer()
+        AnyPublicKey(pub).serialize(ser)
+        assert ser.output().hex() == vec["bcs_any_public_key_hex"]
+
+        auth_key = AuthenticationKey.from_public_key(pub)
+        assert auth_key.hex() == f"0x{vec['auth_key_hex']}"
+        assert str(auth_key.account_address()) == vec["address"]
+
+        account = Account.from_mnemonic(vec["mnemonic"], vec["path"], slh_dsa_sha2_128s=True)
+        assert account.private_key == priv
+        assert str(account.address) == vec["address"]
 
     def test_signature_vector(self):
         import hashlib
