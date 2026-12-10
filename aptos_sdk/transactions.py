@@ -21,6 +21,7 @@ from .authenticator import (
     Ed25519Authenticator,
     FeePayerAuthenticator,
     MultiAgentAuthenticator,
+    MultiEd25519Authenticator,
     SingleKeyAuthenticator,
     SingleSenderAuthenticator,
 )
@@ -537,7 +538,7 @@ class SignedTransaction:
         if isinstance(authenticator, AccountAuthenticator):
             if (
                 authenticator.variant == AccountAuthenticator.ED25519
-                or authenticator == AccountAuthenticator.MULTI_ED25519
+                or authenticator.variant == AccountAuthenticator.MULTI_ED25519
             ):
                 authenticator = Authenticator(authenticator.authenticator)
             else:
@@ -630,6 +631,35 @@ class Test(unittest.TestCase):
         authenticator = raw_transaction.sign(private_key)
         signed_transaction = SignedTransaction(raw_transaction, authenticator)
         self.assertTrue(signed_transaction.verify())
+
+    def test_multi_ed25519_account_authenticator_is_not_wrapped(self):
+        keys = [ed25519.PrivateKey.random() for _ in range(2)]
+        multi_public_key = ed25519.MultiPublicKey([k.public_key() for k in keys], 1)
+        raw_transaction = RawTransaction(
+            AccountAddress.from_key(multi_public_key),
+            0,
+            TransactionPayload(EntryFunction.natural("0x1::aptos_account", "transfer", [], [])),
+            2000,
+            0,
+            18446744073709551615,
+            4,
+        )
+        signature = ed25519.MultiSignature([(0, keys[0].sign(raw_transaction.keyed()))])
+        account_authenticator = AccountAuthenticator(
+            MultiEd25519Authenticator(multi_public_key, signature)
+        )
+
+        signed_transaction = SignedTransaction(raw_transaction, account_authenticator)
+
+        # A MultiEd25519 sender uses TransactionAuthenticator::MultiEd25519 (variant 1),
+        # not SingleSender(AccountAuthenticator::MultiEd25519) (variant 4).
+        self.assertEqual(signed_transaction.authenticator.variant, Authenticator.MULTI_ED25519)
+        self.assertIsInstance(
+            signed_transaction.authenticator.authenticator, MultiEd25519Authenticator
+        )
+        ser = Serializer()
+        signed_transaction.authenticator.serialize(ser)
+        self.assertEqual(ser.output()[0], Authenticator.MULTI_ED25519)
 
     def test_signed_transaction_hash(self):
         signed_transaction_input = "7deeccb1080854f499ec8b4c1b213b82c5e34b925cf6875fec02d4b77adbd2d60b0000000000000002000000000000000000000000000000000000000000000000000000000000000104636f696e087472616e73666572010700000000000000000000000000000000000000000000000000000000000000010a6170746f735f636f696e094170746f73436f696e0002202d133ddd281bb6205558357cc6ac75661817e9aaeac3afebc32842759cbf7fa9088813000000000000d0070000000000000100000000000000d202964900000000040020b9c6ee1630ef3e711144a648db06bbb2284f7274cfbee53ffcee503cc1a4920040f25b74ec60a38a1ed780fd2bef6ddb6eb4356e3ab39276c9176cdf0fcae2ab37d79b626abb43d926e91595b66503a4a3c90acbae36a28d405e308f3537af720b"
