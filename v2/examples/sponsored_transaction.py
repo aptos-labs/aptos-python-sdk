@@ -35,7 +35,7 @@ async def main():
         await asyncio.gather(
             aptos.faucet.fund_account(alice.address, 100_000_000),
             aptos.faucet.fund_account(bob.address, 10_000_000),
-            aptos.faucet.fund_account(sponsor.address, 100_000_000),
+            aptos.faucet.fund_account(sponsor.address, 1_000_000_000),
         )
 
         alice_before = await aptos.coin.balance(alice.address)
