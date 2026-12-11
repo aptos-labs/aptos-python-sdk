@@ -6,7 +6,7 @@ from __future__ import annotations
 import json
 import tempfile
 import unittest
-from typing import List, Optional, Tuple
+from typing import Iterable, List, Optional, Sequence, Tuple
 
 from . import (
     asymmetric_crypto,
@@ -18,6 +18,7 @@ from . import (
 from .account_address import AccountAddress
 from .authenticator import AccountAuthenticator, MultiKeyAuthenticator
 from .bcs import Serializer
+from .errors import InvalidKeyError, TransactionTooLargeError
 from .transactions import RawTransactionInternal
 
 
@@ -195,6 +196,101 @@ def _simulation_signature(
     return slh_dsa_sha2_128s.Signature(b"\x00" * slh_dsa_sha2_128s.Signature.LENGTH)
 
 
+#: aptos-core ``max_transaction_size_in_bytes`` (64 KiB, BCS ``SignedTransaction``).
+MAX_TRANSACTION_SIZE_IN_BYTES = 64 * 1024
+
+# Lower bound on the BCS size of any RawTransaction, ignoring the payload body:
+# sender (32) + sequence number (8) + payload variant (1) + max gas (8) +
+# gas unit price (8) + expiration (8) + chain id (1).
+_MIN_RAW_TRANSACTION_LEN = 32 + 8 + 1 + 8 + 8 + 8 + 1
+# TransactionAuthenticator variant + AccountAuthenticator::MultiKey variant.
+_AUTHENTICATOR_TAGS_LEN = 2
+
+
+def _preferred_signer_indices(
+    multi_public_key: asymmetric_crypto_wrapper.MultiPublicKey, available: Iterable[int]
+) -> List[int]:
+    """
+    Pick ``threshold`` of the ``available`` key indices, ascending: non-SLH-DSA keys first
+    (small, fast signatures), then the lowest index. This is also the smallest signer set,
+    so if it does not fit in a transaction, no set drawn from ``available`` does.
+    """
+    keys = multi_public_key.keys
+    candidates = sorted(
+        set(available),
+        key=lambda i: (
+            keys[i].variant == asymmetric_crypto_wrapper.PublicKey.SLH_DSA_SHA2_128S,
+            i,
+        ),
+    )
+    if len(candidates) < multi_public_key.threshold:
+        raise ValueError(
+            f"Not enough signers: {len(candidates)} available, "
+            f"{multi_public_key.threshold} required"
+        )
+    return sorted(candidates[: multi_public_key.threshold])
+
+
+def _signed_transaction_size_lower_bound(
+    multi_public_key: asymmetric_crypto_wrapper.MultiPublicKey, indices: Sequence[int]
+) -> int:
+    """
+    Smallest possible ``SignedTransaction`` size when signing with the keys at ``indices``:
+    the fixed RawTransaction fields (no payload body), the authenticator tags,
+    ``BCS(MultiKey)`` and the exact BCS size of the MultiKey signature.
+    """
+    keys = multi_public_key.keys
+    signature = asymmetric_crypto_wrapper.MultiSignature(
+        [(index, _simulation_signature(keys[index])) for index in indices],
+        num_keys=len(keys),
+    )
+    ser = Serializer()
+    signature.serialize(ser)
+    return (
+        _MIN_RAW_TRANSACTION_LEN
+        + _AUTHENTICATOR_TAGS_LEN
+        + len(multi_public_key.to_crypto_bytes())
+        + len(ser.output())
+    )
+
+
+def _ensure_fits_max_transaction_size(
+    multi_public_key: asymmetric_crypto_wrapper.MultiPublicKey, indices: Sequence[int]
+) -> None:
+    """
+    Raise :class:`~aptos_sdk.errors.TransactionTooLargeError` if a transaction signed by
+    ``indices`` can never fit in 64 KiB. Call before signing: SLH-DSA signatures are slow
+    to produce and ~7.9 KB each, so more than 8 of them can never be submitted.
+    """
+    lower_bound = _signed_transaction_size_lower_bound(multi_public_key, indices)
+    if lower_bound > MAX_TRANSACTION_SIZE_IN_BYTES:
+        num_slh = sum(
+            1
+            for i in indices
+            if multi_public_key.keys[i].variant
+            == asymmetric_crypto_wrapper.PublicKey.SLH_DSA_SHA2_128S
+        )
+        raise TransactionTooLargeError(
+            lower_bound,
+            MAX_TRANSACTION_SIZE_IN_BYTES,
+            f"MultiKey signature from {len(indices)} signer(s) ({num_slh} SLH-DSA-SHA2-128s)",
+        )
+
+
+def _ensure_some_signer_set_fits(
+    multi_public_key: asymmetric_crypto_wrapper.MultiPublicKey,
+) -> None:
+    """Reject MultiKeys where every ``threshold``-sized signer set is too large to submit."""
+    indices = _preferred_signer_indices(multi_public_key, range(len(multi_public_key.keys)))
+    try:
+        _ensure_fits_max_transaction_size(multi_public_key, indices)
+    except TransactionTooLargeError as exc:
+        raise InvalidKeyError(
+            f"{multi_public_key.threshold}-of-{len(multi_public_key.keys)} MultiKey account "
+            f"can never sign a transaction: {exc}"
+        ) from exc
+
+
 class MultiKeyAccount:
     """
     An account controlled by a K-of-N MultiKey (authentication key scheme 3).
@@ -203,6 +299,12 @@ class MultiKeyAccount:
     private keys of some (at least ``threshold``) of the members and signs with
     ``threshold`` of them, preferring non-SLH-DSA keys (smaller and faster signatures)
     and then the lowest index.
+
+    A signed transaction may be at most 64 KiB, which holds at most 8 SLH-DSA-SHA2-128s
+    signatures. MultiKeys where no ``threshold``-sized signer set could ever fit are
+    rejected with :class:`~aptos_sdk.errors.InvalidKeyError`, and signing raises
+    :class:`~aptos_sdk.errors.TransactionTooLargeError` *before* producing any signature
+    if the held keys only allow a signer set that is too large.
     """
 
     multi_public_key: asymmetric_crypto_wrapper.MultiPublicKey
@@ -220,7 +322,10 @@ class MultiKeyAccount:
         :param private_keys: Private keys of members of ``multi_public_key``.
         :param account_address: The account address; defaults to the address derived from
             ``multi_public_key`` (differs only after a key rotation).
+        :raises InvalidKeyError: If no signer set of ``multi_public_key`` could ever fit in
+            a 64 KiB transaction.
         """
+        _ensure_some_signer_set_fits(multi_public_key)
         signers: List[Tuple[int, asymmetric_crypto.PrivateKey]] = []
         for private_key in private_keys:
             index = multi_public_key.get_index(private_key.public_key())
@@ -269,25 +374,25 @@ class MultiKeyAccount:
         return self.multi_public_key
 
     def _signing_indices(self) -> List[int]:
-        keys = self.multi_public_key.keys
-        candidates = sorted(
-            (index for index, _ in self.signers),
-            key=lambda i: (
-                keys[i].variant == asymmetric_crypto_wrapper.PublicKey.SLH_DSA_SHA2_128S,
-                i,
-            ),
+        """The smallest signer set of held keys, checked to fit in a 64 KiB transaction."""
+        indices = _preferred_signer_indices(
+            self.multi_public_key, (index for index, _ in self.signers)
         )
-        return sorted(candidates[: self.multi_public_key.threshold])
+        _ensure_fits_max_transaction_size(self.multi_public_key, indices)
+        return indices
 
     def sign(self, data: bytes) -> asymmetric_crypto_wrapper.MultiSignature:
         """Sign arbitrary data with ``threshold`` of the held keys.
 
         :param data: The bytes to sign.
         :returns: The MultiKey signature.
+        :raises TransactionTooLargeError: Before signing, if the held keys only allow a
+            signer set whose signed transaction would exceed 64 KiB.
         """
+        indices = self._signing_indices()
         private_keys = dict(self.signers)
         return asymmetric_crypto_wrapper.MultiSignature(
-            [(index, private_keys[index].sign(data)) for index in self._signing_indices()],
+            [(index, private_keys[index].sign(data)) for index in indices],
             num_keys=len(self.multi_public_key.keys),
         )
 
@@ -308,6 +413,7 @@ class MultiKeyAccount:
 
         :param transaction: The raw transaction to simulate.
         :returns: An AccountAuthenticator suitable for transaction simulation.
+        :raises TransactionTooLargeError: If the signer set could never fit in 64 KiB.
         """
         keys = self.multi_public_key.keys
         signature = asymmetric_crypto_wrapper.MultiSignature(

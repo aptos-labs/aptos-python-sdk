@@ -286,7 +286,8 @@ class AsymmetricCryptoWrapperTests(unittest.TestCase):
         sk = ed25519.PrivateKey.random()
         pk = asymmetric_crypto_wrapper.PublicKey(sk.public_key())
         with self.assertRaises(ValueError):
-            asymmetric_crypto_wrapper.MultiPublicKey([pk], 1)
+            asymmetric_crypto_wrapper.MultiPublicKey([], 1)
+        self.assertEqual(asymmetric_crypto_wrapper.MultiPublicKey([pk], 1).threshold, 1)
         with self.assertRaises(ValueError):
             asymmetric_crypto_wrapper.MultiPublicKey([pk] * 33, 1)
         with self.assertRaises(ValueError):
