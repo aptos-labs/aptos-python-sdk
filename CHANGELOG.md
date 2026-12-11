@@ -4,23 +4,26 @@ All notable changes to the Aptos Python SDK will be captured in this file. This 
 
 ## Unreleased
 
+## 0.13.2 (2026-12-11)
+
 ### Added
 
-- `aptos_sdk.v2` `SlhDsaSha2128sPublicKey` and `SlhDsaSha2128sSignature` now have `aip80()` (`slh-dsa-sha2-128s-pub-0x...` / `slh-dsa-sha2-128s-sig-0x...`), and their `from_str` accepts the optional AIP-80 prefix (exact prefix, then the usual strict hex), matching the v1 SDK.
-- v1 `errors.TransactionTooLargeError` (also a `ValueError`), raised before signing when a MultiKey signature could never fit the 64 KiB maximum transaction size, as in `aptos_sdk.v2`.
+- `aptos_sdk.v2` `SlhDsaSha2128sPublicKey` and `SlhDsaSha2128sSignature` now have `aip80()` (`slh-dsa-sha2-128s-pub-0x...` / `slh-dsa-sha2-128s-sig-0x...`), and their `from_str` accepts the optional AIP-80 prefix (exact prefix, then the usual strict hex), matching the v1 SDK (#160).
+- v1 `errors.TransactionTooLargeError` (also a `ValueError`), raised before signing when a MultiKey signature could never fit the 64 KiB maximum transaction size, as in `aptos_sdk.v2` (#160).
 
 ### Changed
 
-- v1 `errors.InvalidKeyError` now also subclasses `ValueError` (as in `aptos_sdk.v2`), so `except ValueError` handlers keep catching checks that now raise it.
-- v1 `asymmetric_crypto_wrapper.MultiPublicKey` raises `InvalidKeyError` instead of a bare `ValueError` for an invalid key count or threshold (including a non-`int` threshold).
-- Standardize default `max_gas_amount` to `2_000_000` across both v1 (`ClientConfig.max_gas_amount`, was `1_000_000`) and v2 (`AptosConfig.max_gas_amount`, was `200_000`), matching the TypeScript, Rust, and Go v2 Aptos SDKs.
+- v1 `errors.InvalidKeyError` now also subclasses `ValueError` (as in `aptos_sdk.v2`), so `except ValueError` handlers keep catching checks that now raise it (#160).
+- v1 `asymmetric_crypto_wrapper.MultiPublicKey` raises `InvalidKeyError` instead of a bare `ValueError` for an invalid key count or threshold (including a non-`int` threshold) (#160).
+- Standardize default `max_gas_amount` to `2_000_000` across both v1 (`ClientConfig.max_gas_amount`, was `1_000_000`) and v2 (`AptosConfig.max_gas_amount`, was `200_000`), matching the TypeScript, Rust, and Go v2 Aptos SDKs (#159).
+- Bump `aptos_sdk.v2` (`aptos-sdk-v2`) version to `0.2.2`.
 
 ### Fixed
 
-- v1 `account.MultiKeyAccount` now enforces the 64 KiB maximum transaction size like `aptos_sdk.v2`: MultiKeys where no `threshold`-sized signer set could ever fit (e.g. 9-of-9 SLH-DSA-SHA2-128s, which simulated to a 71,168-byte transaction) are rejected at construction with `InvalidKeyError`, and `sign` / `sign_transaction` / `sign_simulated_transaction` raise `TransactionTooLargeError` before producing any signature if the held keys only allow a signer set that is too large. The default signer set (non-SLH keys first) is the smallest one, so it fits whenever any set does.
-- v1 `asymmetric_crypto_wrapper.MultiPublicKey.verify` no longer swallows the `ImportError` raised when an SLH-DSA-SHA2-128s member needs the missing optional `pqcrypto` backend (it returned `False`); it now propagates, as SingleKey and `aptos_sdk.v2` MultiKey verification do. Invalid or mismatched signatures still return `False`.
-- v1 `asymmetric_crypto_wrapper.MultiPublicKey` accepts a 1-of-1 MultiKey (`MIN_KEYS` is now 1), matching aptos-core `MultiKey::new`; decoding one raised `ValueError`.
-- `SignedTransaction` now wraps a MultiEd25519 `AccountAuthenticator` as `TransactionAuthenticator::MultiEd25519` (variant 1), matching Ed25519. A broken comparison had made it fall through to `SingleSender`.
+- v1 `account.MultiKeyAccount` now enforces the 64 KiB maximum transaction size like `aptos_sdk.v2`: MultiKeys where no `threshold`-sized signer set could ever fit (e.g. 9-of-9 SLH-DSA-SHA2-128s, which simulated to a 71,168-byte transaction) are rejected at construction with `InvalidKeyError`, and `sign` / `sign_transaction` / `sign_simulated_transaction` raise `TransactionTooLargeError` before producing any signature if the held keys only allow a signer set that is too large. The default signer set (non-SLH keys first) is the smallest one, so it fits whenever any set does (#160).
+- v1 `asymmetric_crypto_wrapper.MultiPublicKey.verify` no longer swallows the `ImportError` raised when an SLH-DSA-SHA2-128s member needs the missing optional `pqcrypto` backend (it returned `False`); it now propagates, as SingleKey and `aptos_sdk.v2` MultiKey verification do. Invalid or mismatched signatures still return `False` (#160).
+- v1 `asymmetric_crypto_wrapper.MultiPublicKey` accepts a 1-of-1 MultiKey (`MIN_KEYS` is now 1), matching aptos-core `MultiKey::new`; decoding one raised `ValueError` (#160).
+- `SignedTransaction` now wraps a MultiEd25519 `AccountAuthenticator` as `TransactionAuthenticator::MultiEd25519` (variant 1), matching Ed25519. A broken comparison had made it fall through to `SingleSender` (#158).
 
 ## 0.13.1 (2026-12-08)
 
