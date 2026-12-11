@@ -51,7 +51,7 @@ async with Aptos(AptosConfig(network=Network.DEVNET)) as aptos:
 **v1** — URL string + optional `ClientConfig`:
 ```python
 config = ClientConfig()
-config.max_gas_amount = 200_000
+config.max_gas_amount = 2_000_000
 client = RestClient("https://fullnode.devnet.aptoslabs.com/v1", config)
 # ...
 await client.close()
@@ -61,7 +61,7 @@ await client.close()
 ```python
 config = AptosConfig(
     network=Network.DEVNET,      # or MAINNET, TESTNET, LOCAL, CUSTOM
-    max_gas_amount=200_000,
+    max_gas_amount=2_000_000,
     gas_unit_price=100,
     expiration_ttl=600,
     transaction_wait_secs=20,

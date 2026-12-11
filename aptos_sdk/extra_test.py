@@ -401,6 +401,12 @@ class RestClientTests(unittest.TestCase):
         self.assertEqual(calls["n"], 1)
         _run(client.close())
 
+    def test_client_config_defaults(self):
+        cfg = ClientConfig()
+        self.assertEqual(cfg.max_gas_amount, 2_000_000)
+        self.assertEqual(cfg.gas_unit_price, 100)
+        self.assertEqual(cfg.expiration_ttl, 600)
+
     def test_api_key_sets_authorization_header(self):
         client = RestClient("http://mock.invalid", ClientConfig(api_key="abc", http2=False))
         self.assertEqual(client.client.headers.get("Authorization"), "Bearer abc")
@@ -1153,6 +1159,7 @@ class RestClientTransactionHelpersTests(unittest.TestCase):
         )
         self.assertEqual(raw.sequence_number, 5)
         self.assertEqual(raw.chain_id, 4)
+        self.assertEqual(raw.max_gas_amount, 2_000_000)
         # Account-form sender path (covers `if isinstance(sender, Account)`).
         signed = _run(
             client.create_bcs_signed_transaction(
@@ -1637,6 +1644,7 @@ class AsyncClientExtraEndpointsTests(unittest.TestCase):
         )
         signed = _run(client.create_multi_agent_bcs_transaction(a1, [a2], payload))
         self.assertIsInstance(signed, SignedTransaction)
+        self.assertEqual(signed.transaction.max_gas_amount, 2_000_000)
         self.assertTrue(signed.verify())
         _run(client.close())
 

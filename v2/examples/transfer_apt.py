@@ -16,7 +16,7 @@ async def main():
 
         # Fund Alice
         print("\nFunding Alice...")
-        await aptos.faucet.fund_account(alice.address, 100_000_000)
+        await aptos.faucet.fund_account(alice.address, 1_000_000_000)
 
         # Fund Bob so account exists on-chain
         print("Funding Bob...")

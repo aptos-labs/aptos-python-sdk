@@ -27,7 +27,7 @@ async def main():
     async with Aptos(config) as aptos:
         alice = Account.generate()
         bob = Account.generate()
-        await aptos.faucet.fund_account(alice.address, 100_000_000)
+        await aptos.faucet.fund_account(alice.address, 1_000_000_000)
         await aptos.faucet.fund_account(bob.address, 10_000_000)
         txn_hash = await aptos.coin.transfer(alice, bob.address, 1_000)
         await aptos.transaction.wait_for_transaction(txn_hash)
@@ -93,7 +93,7 @@ config = AptosConfig(
     network=Network.DEVNET,       # MAINNET | TESTNET | DEVNET | LOCAL | CUSTOM
     fullnode_url=None,            # Override node URL (required for CUSTOM)
     faucet_url=None,              # Override faucet URL
-    max_gas_amount=200_000,       # Max gas units per transaction
+    max_gas_amount=2_000_000,     # Max gas units per transaction
     gas_unit_price=100,           # Gas price in octas
     expiration_ttl=600,           # Transaction expiration (seconds from now)
     transaction_wait_secs=20,     # Timeout for wait_for_transaction

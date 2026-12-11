@@ -35,7 +35,7 @@ class AptosConfig:
     network: Network = Network.DEVNET
     fullnode_url: str | None = None
     faucet_url: str | None = None
-    max_gas_amount: int = 200_000
+    max_gas_amount: int = 2_000_000
     gas_unit_price: int = 100
     expiration_ttl: int = 600
     transaction_wait_secs: int = 20

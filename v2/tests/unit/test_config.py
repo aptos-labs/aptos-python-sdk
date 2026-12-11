@@ -43,7 +43,7 @@ class TestNetwork:
 
     def test_defaults(self):
         config = AptosConfig()
-        assert config.max_gas_amount == 200_000
+        assert config.max_gas_amount == 2_000_000
         assert config.gas_unit_price == 100
         assert config.expiration_ttl == 600
         assert config.transaction_wait_secs == 20

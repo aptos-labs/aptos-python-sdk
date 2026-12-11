@@ -76,7 +76,7 @@ async def main():
 
         # Step 2: Fund the wallet
         print("\nFunding wallet...")
-        await aptos.faucet.fund_account(original.address, 100_000_000)
+        await aptos.faucet.fund_account(original.address, 1_000_000_000)
         await aptos.faucet.fund_account(recipient.address, 10_000_000)
 
         balance = await aptos.coin.balance(original.address)
