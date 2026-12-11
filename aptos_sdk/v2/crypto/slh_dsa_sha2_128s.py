@@ -46,6 +46,11 @@ from .keys import PrivateKeyVariant, hex_to_bytes, parse_hex_input
 from .keys import PublicKey as PublicKeyBase
 from .keys import Signature as SignatureBase
 
+#: Optional AIP-80 prefix for SLH-DSA-SHA2-128s public-key strings.
+PUBLIC_KEY_PREFIX = "slh-dsa-sha2-128s-pub-"
+#: Optional AIP-80 prefix for SLH-DSA-SHA2-128s signature strings.
+SIGNATURE_PREFIX = "slh-dsa-sha2-128s-sig-"
+
 # FIPS 205 parameters for SLH-DSA-SHA2-128s.
 _N = 16  # security parameter (bytes)
 _WOTS_LEN = 35  # len1 (32) + len2 (3) for w = 16
@@ -72,6 +77,15 @@ def _load_pqcrypto() -> Any:
             f'pip install "{pkg}[slh-dsa-sha2-128s]"'
         ) from exc
     return slh_dsa_sha2_128s
+
+
+def _parse_prefixed_hex(
+    value: str, prefix: str, error_cls: type[InvalidKeyError] | type[InvalidSignatureError]
+) -> bytes:
+    """Strictly decode hex, optionally preceded by the exact AIP-80 ``prefix``."""
+    if isinstance(value, str) and value.startswith(prefix):
+        value = value[len(prefix) :]
+    return hex_to_bytes(value, error_cls)
 
 
 def _adrs(layer: int, tree: int, type_: int, word3: int, word4: int, word5: int) -> bytes:
@@ -292,7 +306,12 @@ class SlhDsaSha2128sPublicKey(PublicKeyBase):
 
     @classmethod
     def from_str(cls, value: str) -> SlhDsaSha2128sPublicKey:
-        return cls(hex_to_bytes(value, InvalidKeyError))
+        """Parse strict hex, optionally prefixed with ``slh-dsa-sha2-128s-pub-`` (AIP-80)."""
+        return cls(_parse_prefixed_hex(value, PUBLIC_KEY_PREFIX, InvalidKeyError))
+
+    def aip80(self) -> str:
+        """The AIP-80 string: ``slh-dsa-sha2-128s-pub-0x<hex>``."""
+        return f"{PUBLIC_KEY_PREFIX}{self}"
 
     def to_crypto_bytes(self) -> bytes:
         return self._raw
@@ -342,7 +361,12 @@ class SlhDsaSha2128sSignature(SignatureBase):
 
     @classmethod
     def from_str(cls, value: str) -> SlhDsaSha2128sSignature:
-        return cls(hex_to_bytes(value, InvalidSignatureError))
+        """Parse strict hex, optionally prefixed with ``slh-dsa-sha2-128s-sig-`` (AIP-80)."""
+        return cls(_parse_prefixed_hex(value, SIGNATURE_PREFIX, InvalidSignatureError))
+
+    def aip80(self) -> str:
+        """The AIP-80 string: ``slh-dsa-sha2-128s-sig-0x<hex>``."""
+        return f"{SIGNATURE_PREFIX}{self}"
 
     @classmethod
     def deserialize(cls, deserializer: Deserializer) -> SlhDsaSha2128sSignature:
