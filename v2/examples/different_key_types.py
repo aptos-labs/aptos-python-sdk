@@ -36,9 +36,9 @@ async def main():
         # Fund all accounts
         print("\nFunding accounts...")
         await asyncio.gather(
-            aptos.faucet.fund_account(alice_ed25519.address, 100_000_000),
-            aptos.faucet.fund_account(alice_secp256k1.address, 100_000_000),
-            aptos.faucet.fund_account(alice_slh.address, 100_000_000),
+            aptos.faucet.fund_account(alice_ed25519.address, 1_000_000_000),
+            aptos.faucet.fund_account(alice_secp256k1.address, 1_000_000_000),
+            aptos.faucet.fund_account(alice_slh.address, 1_000_000_000),
             aptos.faucet.fund_account(bob.address, 10_000_000),
         )
 

@@ -95,7 +95,7 @@ async def main(contract_address: AccountAddress):
     print(f"Alice: {alice.address()}")
     print(f"Bob: {bob.address()}")
 
-    rest_client = HelloBlockchainClient(NODE_URL)
+    rest_client = HelloBlockchainClient(NODE_URL, client_config=CLIENT_CONFIG)
     faucet_client = FaucetClient(FAUCET_URL, rest_client, FAUCET_AUTH_TOKEN)
 
     alice_fund = faucet_client.fund_account(alice.address(), 100_000_000)

@@ -13,6 +13,7 @@ All notable changes to the Aptos Python SDK will be captured in this file. This 
 
 - v1 `errors.InvalidKeyError` now also subclasses `ValueError` (as in `aptos_sdk.v2`), so `except ValueError` handlers keep catching checks that now raise it.
 - v1 `asymmetric_crypto_wrapper.MultiPublicKey` raises `InvalidKeyError` instead of a bare `ValueError` for an invalid key count or threshold (including a non-`int` threshold).
+- Standardize default `max_gas_amount` to `2_000_000` across both v1 (`ClientConfig.max_gas_amount`, was `1_000_000`) and v2 (`AptosConfig.max_gas_amount`, was `200_000`), matching the TypeScript, Rust, and Go v2 Aptos SDKs.
 
 ### Fixed
 

@@ -30,8 +30,8 @@ from .common import (
 )
 
 # Large-package chunked publishing needs more gas per chunk than the shared
-# example config allows. Use the SDK default of 1,000,000 here.
-LARGE_PACKAGE_CLIENT_CONFIG = dataclasses.replace(CLIENT_CONFIG, max_gas_amount=1_000_000)
+# example config allows. Use the SDK default of 2,000,000 here.
+LARGE_PACKAGE_CLIENT_CONFIG = dataclasses.replace(CLIENT_CONFIG, max_gas_amount=2_000_000)
 
 
 async def publish_large_packages(large_packages_dir) -> AccountAddress:

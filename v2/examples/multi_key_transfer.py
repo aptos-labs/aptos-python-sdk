@@ -44,7 +44,7 @@ async def main():
         print(f"MultiKey account (2-of-3): {account.address}")
         print(f"Bob:                       {bob.address}")
 
-        await aptos.faucet.fund_account(account.address, 100_000_000)
+        await aptos.faucet.fund_account(account.address, 1_000_000_000)
 
         payload = TransactionPayload(
             EntryFunction.natural(

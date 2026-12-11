@@ -18,7 +18,7 @@ async def aptos(config):
 
 @pytest.fixture
 async def funded_account(aptos):
-    """Create and fund a fresh account with 100M octas."""
+    """Create and fund a fresh account with 1B octas (10 APT)."""
     account = Account.generate()
-    await aptos.faucet.fund_account(account.address, 100_000_000)
+    await aptos.faucet.fund_account(account.address, 1_000_000_000)
     return account

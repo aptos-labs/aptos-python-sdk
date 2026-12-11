@@ -88,6 +88,7 @@ class TestBuild:
             m.get(f"{NODE}/accounts/{SENDER}", payload={"sequence_number": "0"})
             m.get(NODE, payload={"chain_id": 4})
             raw = await api.build(SENDER, _dummy_payload())
+            assert raw.max_gas_amount == 2_000_000
             assert raw.max_gas_amount == config.max_gas_amount
             assert raw.gas_unit_price == config.gas_unit_price
 

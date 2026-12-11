@@ -33,7 +33,7 @@ async def main():
 
         print("\nFunding accounts...")
         await asyncio.gather(
-            aptos.faucet.fund_account(alice.address, 100_000_000),
+            aptos.faucet.fund_account(alice.address, 1_000_000_000),
             aptos.faucet.fund_account(bob.address, 10_000_000),
         )
 

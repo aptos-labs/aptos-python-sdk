@@ -17,7 +17,7 @@ async def main():
         print(f"Bob:   {bob.address}")
 
         # Fund accounts
-        await aptos.faucet.fund_account(alice.address, 100_000_000)
+        await aptos.faucet.fund_account(alice.address, 1_000_000_000)
         await aptos.faucet.fund_account(bob.address, 10_000_000)
 
         # Build a transfer payload

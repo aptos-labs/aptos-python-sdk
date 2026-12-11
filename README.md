@@ -28,7 +28,7 @@ async def main():
     # Create and fund two accounts
     alice = Account.generate()
     bob = Account.generate()
-    await faucet_client.fund_account(alice.address(), 100_000_000)
+    await faucet_client.fund_account(alice.address(), 1_000_000_000)
     await faucet_client.fund_account(bob.address(), 0)
 
     # Transfer 1_000 octas from Alice to Bob
