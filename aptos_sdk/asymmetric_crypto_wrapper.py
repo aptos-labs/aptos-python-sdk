@@ -3,11 +3,11 @@
 
 from __future__ import annotations
 
-from typing import List, Optional, Tuple, cast
+from typing import List, Optional, Tuple
 
 from . import asymmetric_crypto, ed25519, secp256k1_ecdsa, slh_dsa_sha2_128s
 from .bcs import Deserializer, Serializer
-from .errors import DeserializationError, InvalidTypeError
+from .errors import DeserializationError, InvalidKeyError, InvalidTypeError
 
 
 class PublicKey(asymmetric_crypto.PublicKey):
@@ -121,18 +121,32 @@ class Signature(asymmetric_crypto.Signature):
 
 
 class MultiPublicKey(asymmetric_crypto.PublicKey):
+    """
+    ``MultiKey``: a K-of-N key whose members may mix schemes (authentication scheme 3).
+
+    Matches aptos-core ``MultiKey::new``: 1 to 32 keys and ``0 < threshold <= n``, so a
+    1-of-1 MultiKey is valid. Invalid counts raise :class:`~aptos_sdk.errors.InvalidKeyError`
+    (also a ``ValueError``).
+    """
+
     keys: List[PublicKey]
     threshold: int
 
-    MIN_KEYS = 2
+    MIN_KEYS = 1
     MAX_KEYS = 32
     MIN_THRESHOLD = 1
 
     def __init__(self, keys: List[asymmetric_crypto.PublicKey], threshold: int):
         if not (self.MIN_KEYS <= len(keys) <= self.MAX_KEYS):
-            raise ValueError(f"Must have between {self.MIN_KEYS} and {self.MAX_KEYS} keys.")
-        if not (self.MIN_THRESHOLD <= threshold <= len(keys)):
-            raise ValueError(f"Threshold must be between {self.MIN_THRESHOLD} and {len(keys)}.")
+            raise InvalidKeyError(f"Must have between {self.MIN_KEYS} and {self.MAX_KEYS} keys.")
+        if (
+            isinstance(threshold, bool)
+            or not isinstance(threshold, int)
+            or not (self.MIN_THRESHOLD <= threshold <= len(keys))
+        ):
+            raise InvalidKeyError(
+                f"Threshold must be between {self.MIN_THRESHOLD} and {len(keys)}."
+            )
 
         # Ensure keys are wrapped
         self.keys = []
@@ -166,17 +180,27 @@ class MultiPublicKey(asymmetric_crypto.PublicKey):
         raise ValueError(f"Public key {public_key} is not part of this MultiKey")
 
     def verify(self, data: bytes, signature: asymmetric_crypto.Signature) -> bool:
-        try:
-            total_sig = cast(MultiSignature, signature)
-            if self.threshold > len(total_sig.signatures):
-                return False
+        """
+        Verify a K-of-N :class:`MultiSignature` over ``data``.
 
-            for idx, signature in total_sig.signatures:
+        Returns ``False`` for a wrong signature type, too few signatures, an out-of-range
+        signer index, or a signature that does not verify. Raises ``ImportError`` (rather
+        than reporting ``False``) when an SLH-DSA-SHA2-128s member needs the missing
+        optional ``pqcrypto`` backend, as SingleKey verification does.
+        """
+        if not isinstance(signature, MultiSignature):
+            return False
+        try:
+            if self.threshold > len(signature.signatures):
+                return False
+            for idx, member_signature in signature.signatures:
                 if len(self.keys) <= idx:
                     return False
-                if not self.keys[idx].verify(data, signature):
+                if not self.keys[idx].verify(data, member_signature):
                     return False
-
+        except ImportError:
+            # A missing optional backend is a configuration error, not a bad signature.
+            raise
         except Exception:
             return False
         return True

@@ -268,6 +268,52 @@ class TestPublicKeyDerivation:
         assert pub != "x"
 
 
+class TestAip80PublicKeyAndSignature:
+    """AIP-80 ``-pub-`` / ``-sig-`` strings, as the v1 SDK accepts and emits."""
+
+    def test_public_key_aip80_round_trip(self):
+        pub = SlhDsaSha2128sPrivateKey(FIXED_SEEDS).public_key()
+        assert pub.aip80() == f"slh-dsa-sha2-128s-pub-0x{FIXED_PUBLIC_KEY_HEX}"
+        assert SlhDsaSha2128sPublicKey.from_str(pub.aip80()) == pub
+        assert (
+            SlhDsaSha2128sPublicKey.from_str(f"slh-dsa-sha2-128s-pub-{FIXED_PUBLIC_KEY_HEX}") == pub
+        )
+        assert SlhDsaSha2128sPublicKey.from_str(FIXED_PUBLIC_KEY_HEX) == pub
+
+    def test_signature_aip80_round_trip(self):
+        sig = SlhDsaSha2128sSignature.from_str(FIXED_SIGNATURE_HEX)
+        assert sig.aip80() == f"slh-dsa-sha2-128s-sig-0x{FIXED_SIGNATURE_HEX}"
+        assert SlhDsaSha2128sSignature.from_str(sig.aip80()) == sig
+
+    @pytest.mark.parametrize(
+        "bad",
+        [
+            "slh-dsa-sha2-128s-pub-0x" + FIXED_PUBLIC_KEY_HEX + " ",
+            "slh-dsa-sha2-128s-pub- 0x" + FIXED_PUBLIC_KEY_HEX,
+            "slh-dsa-sha2-128s-pub-0X" + FIXED_PUBLIC_KEY_HEX,
+            "slh-dsa-sha2-128s-pub-slh-dsa-sha2-128s-pub-0x" + FIXED_PUBLIC_KEY_HEX,
+            "SLH-DSA-SHA2-128S-PUB-0x" + FIXED_PUBLIC_KEY_HEX,
+            "slh-dsa-sha2-128s-sig-0x" + FIXED_PUBLIC_KEY_HEX,
+            "slh-dsa-sha2-128s-pub-",
+        ],
+    )
+    def test_public_key_prefix_is_strict(self, bad):
+        with pytest.raises(InvalidKeyError):
+            SlhDsaSha2128sPublicKey.from_str(bad)
+
+    @pytest.mark.parametrize(
+        "bad",
+        [
+            "slh-dsa-sha2-128s-sig-0x" + FIXED_SIGNATURE_HEX + "\n",
+            "slh-dsa-sha2-128s-pub-0x" + FIXED_SIGNATURE_HEX,
+            "slh-dsa-sha2-128s-sig-0x" + FIXED_SIGNATURE_HEX[:-1],
+        ],
+    )
+    def test_signature_prefix_is_strict(self, bad):
+        with pytest.raises(InvalidSignatureError):
+            SlhDsaSha2128sSignature.from_str(bad)
+
+
 class TestSignAndVerify:
     def test_sign_verify(self):
         key = SlhDsaSha2128sPrivateKey.generate()

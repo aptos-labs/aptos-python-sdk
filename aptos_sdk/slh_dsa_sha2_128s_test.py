@@ -42,7 +42,13 @@ from .authenticator import (
     SingleKeyAuthenticator,
 )
 from .bcs import Deserializer, Serializer
-from .errors import DeserializationError, InvalidKeyError, InvalidSignatureError, InvalidTypeError
+from .errors import (
+    DeserializationError,
+    InvalidKeyError,
+    InvalidSignatureError,
+    InvalidTypeError,
+    TransactionTooLargeError,
+)
 from .transactions import (
     EntryFunction,
     FeePayerRawTransaction,
@@ -707,6 +713,140 @@ class SignedTransactionVectorTest(unittest.TestCase):
         )
         self.assertEqual(restored_auth, account_auth)
         self._check_signed(SignedTransaction(raw, account_auth), case)
+
+
+_EXTRA_SLH_KEYS: List[slh.PrivateKey] = []
+
+
+def _slh_keys(count: int) -> List[slh.PrivateKey]:
+    """``count`` distinct SLH-DSA keys (public keys derived once and cached)."""
+    while len(_EXTRA_SLH_KEYS) < count:
+        key = slh.PrivateKey(hashlib.sha3_384(bytes([len(_EXTRA_SLH_KEYS)])).digest())
+        key.public_key()
+        _EXTRA_SLH_KEYS.append(key)
+    return _EXTRA_SLH_KEYS[:count]
+
+
+class MultiKeyAccountSizeLimitTest(unittest.TestCase):
+    """At most 8 SLH-DSA signatures fit in a 64 KiB transaction (mirrors ``aptos_sdk.v2``)."""
+
+    def _raw(self, sender: AccountAddress) -> RawTransaction:
+        raw = _raw_txn(TXN_VECTORS["single_sender"]["transaction"])
+        raw.sender = sender
+        return raw
+
+    def test_rejects_account_that_can_never_fit(self):
+        # Regression: 9-of-9 SLH-DSA built fine and simulated to a 71,168-byte transaction.
+        with self.assertRaisesRegex(
+            InvalidKeyError, "9-of-9 MultiKey account can never sign a transaction"
+        ) as ctx:
+            MultiKeyAccount.from_private_keys(_slh_keys(9), 9)
+        self.assertIsInstance(ctx.exception, ValueError)
+        self.assertIsInstance(ctx.exception.__cause__, TransactionTooLargeError)
+        multi_key = asymmetric_crypto_wrapper.MultiPublicKey(
+            [key.public_key() for key in _slh_keys(9)], 9
+        )
+        with self.assertRaises(InvalidKeyError):
+            MultiKeyAccount(multi_key, _slh_keys(9))
+
+    def test_eight_slh_signatures_fit(self):
+        account = MultiKeyAccount.from_private_keys(_slh_keys(8), 8)
+        raw = self._raw(account.address())
+        signed = SignedTransaction(raw, account.sign_simulated_transaction(raw))
+        self.assertLessEqual(len(signed.bytes()), 64 * 1024)
+
+    def test_prefers_signer_set_that_fits(self):
+        # 9 of [ed25519 + 9 SLH]: the smallest set (ed25519 + 8 SLH) fits.
+        account = MultiKeyAccount.from_private_keys([ED_KEY] + _slh_keys(9), 9)
+        raw = self._raw(account.address())
+        auth = account.sign_simulated_transaction(raw)
+        self.assertEqual(auth.authenticator.signature.indices(), list(range(9)))
+        self.assertLessEqual(len(SignedTransaction(raw, auth).bytes()), 64 * 1024)
+
+    def test_rejects_before_signing_when_held_keys_are_too_large(self):
+        # The MultiKey can fit (ed25519 + 8 SLH), but only the 9 SLH keys are held.
+        multi_key = asymmetric_crypto_wrapper.MultiPublicKey(
+            [ED_KEY.public_key()] + [key.public_key() for key in _slh_keys(9)], 9
+        )
+        account = MultiKeyAccount(multi_key, _slh_keys(9))
+        raw = self._raw(account.address())
+        with mock.patch.object(slh.PrivateKey, "sign", side_effect=AssertionError("signed")):
+            with self.assertRaisesRegex(TransactionTooLargeError, "9 SLH-DSA-SHA2-128s") as ctx:
+                account.sign(b"data")
+            self.assertGreater(ctx.exception.size_lower_bound, 64 * 1024)
+            self.assertEqual(ctx.exception.max_size, 64 * 1024)
+            with self.assertRaises(TransactionTooLargeError):
+                account.sign_transaction(raw)
+            with self.assertRaises(TransactionTooLargeError):
+                account.sign_simulated_transaction(raw)
+
+
+class MultiKeyVerifyBackendTest(unittest.TestCase):
+    def test_missing_backend_raises_import_error(self):
+        # Regression: MultiKey verification swallowed the ImportError and returned False.
+        multi_key = asymmetric_crypto_wrapper.MultiPublicKey(
+            [ED_KEY.public_key(), SLH_KEY.public_key()], 1
+        )
+        signature = asymmetric_crypto_wrapper.MultiSignature(
+            [(1, slh.Signature(bytes(slh.Signature.LENGTH)))], num_keys=2
+        )
+        with mock.patch.dict(sys.modules, {"pqcrypto": None, "pqcrypto.sign": None}):
+            with self.assertRaisesRegex(ImportError, "pqcrypto"):
+                multi_key.verify(b"msg", signature)
+            # Ed25519-only signatures need no backend.
+            ed_only = asymmetric_crypto_wrapper.MultiSignature(
+                [(0, ED_KEY.sign(b"msg"))], num_keys=2
+            )
+            self.assertTrue(multi_key.verify(b"msg", ed_only))
+
+    def test_genuine_failures_return_false(self):
+        multi_key = asymmetric_crypto_wrapper.MultiPublicKey(
+            [ED_KEY.public_key(), SLH_KEY.public_key()], 1
+        )
+        self.assertFalse(multi_key.verify(b"msg", ED_KEY.sign(b"msg")))
+        self.assertFalse(
+            multi_key.verify(
+                b"msg",
+                asymmetric_crypto_wrapper.MultiSignature(
+                    [(1, slh.Signature(bytes(slh.Signature.LENGTH)))], num_keys=2
+                ),
+            )
+        )
+        self.assertFalse(
+            multi_key.verify(
+                b"msg",
+                asymmetric_crypto_wrapper.MultiSignature([(5, ED_KEY.sign(b"msg"))]),
+            )
+        )
+
+
+class SingleMemberMultiKeyTest(unittest.TestCase):
+    def test_one_of_one_decodes(self):
+        # Regression: MIN_KEYS = 2 rejected aptos-core's valid 1-of-1 MultiKey.
+        raw_pk = SLH_KEY.public_key().to_crypto_bytes()
+        encoded = bytes.fromhex("01" + "05" + "20" + raw_pk.hex() + "01")
+        multi_key = asymmetric_crypto_wrapper.MultiPublicKey.from_crypto_bytes(encoded)
+        self.assertEqual(
+            multi_key, asymmetric_crypto_wrapper.MultiPublicKey([SLH_KEY.public_key()], 1)
+        )
+        self.assertEqual(multi_key.to_crypto_bytes(), encoded)
+
+    def test_one_of_one_account_signs(self):
+        account = MultiKeyAccount.from_private_keys([ED_KEY], 1)
+        raw = _raw_txn(TXN_VECTORS["single_sender"]["transaction"])
+        raw.sender = account.address()
+        signed = SignedTransaction(raw, account.sign_transaction(raw))
+        self.assertTrue(signed.verify())
+        self.assertEqual(_roundtrip(SignedTransaction, signed), signed)
+
+    def test_invalid_counts_raise_invalid_key_error(self):
+        pk = ED_KEY.public_key()
+        for keys, threshold in (([], 1), ([pk] * 33, 1), ([pk], 0), ([pk], 2), ([pk], True)):
+            with self.assertRaises(InvalidKeyError, msg=(len(keys), threshold)) as ctx:
+                asymmetric_crypto_wrapper.MultiPublicKey(keys, threshold)  # type: ignore[arg-type]
+            self.assertIsInstance(ctx.exception, ValueError)
+        with self.assertRaises(InvalidKeyError):
+            asymmetric_crypto_wrapper.MultiPublicKey.from_crypto_bytes(b"\x00\x01")
 
 
 if __name__ == "__main__":
