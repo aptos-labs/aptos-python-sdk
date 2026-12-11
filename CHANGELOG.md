@@ -4,6 +4,10 @@ All notable changes to the Aptos Python SDK will be captured in this file. This 
 
 ## Unreleased
 
+### Fixed
+
+- `SignedTransaction` now wraps a MultiEd25519 `AccountAuthenticator` as `TransactionAuthenticator::MultiEd25519` (variant 1), matching Ed25519. A broken comparison had made it fall through to `SingleSender`.
+
 ## 0.13.1 (2026-12-08)
 
 ### Added
