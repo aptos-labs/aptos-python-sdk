@@ -4,13 +4,16 @@ All notable changes to the Aptos Python SDK will be captured in this file. This 
 
 ## Unreleased
 
+## 0.13.2 (2026-12-11)
+
 ### Changed
 
-- Standardize default `max_gas_amount` to `2_000_000` across both v1 (`ClientConfig.max_gas_amount`, was `1_000_000`) and v2 (`AptosConfig.max_gas_amount`, was `200_000`), matching the TypeScript, Rust, and Go v2 Aptos SDKs.
+- Standardize default `max_gas_amount` to `2_000_000` across both v1 (`ClientConfig.max_gas_amount`, was `1_000_000`) and v2 (`AptosConfig.max_gas_amount`, was `200_000`), matching the TypeScript, Rust, and Go v2 Aptos SDKs (#159).
+- Bump `aptos_sdk.v2` (`aptos-sdk-v2`) version to `0.2.2`.
 
 ### Fixed
 
-- `SignedTransaction` now wraps a MultiEd25519 `AccountAuthenticator` as `TransactionAuthenticator::MultiEd25519` (variant 1), matching Ed25519. A broken comparison had made it fall through to `SingleSender`.
+- `SignedTransaction` now wraps a MultiEd25519 `AccountAuthenticator` as `TransactionAuthenticator::MultiEd25519` (variant 1), matching Ed25519. A broken comparison had made it fall through to `SingleSender` (#158).
 
 ## 0.13.1 (2026-12-08)
 
