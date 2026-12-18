@@ -5,7 +5,7 @@ from __future__ import annotations
 
 from typing import List, Optional, Tuple
 
-from . import asymmetric_crypto, ed25519, secp256k1_ecdsa, slh_dsa_sha2_128s
+from . import asymmetric_crypto, ed25519, ml_dsa_44, secp256k1_ecdsa, slh_dsa_sha2_128s
 from .bcs import Deserializer, Serializer
 from .errors import DeserializationError, InvalidKeyError, InvalidTypeError
 
@@ -17,6 +17,7 @@ class PublicKey(asymmetric_crypto.PublicKey):
     SECP256K1_ECDSA: int = 1
     # Variants 2-4 (secp256r1, keyless, federated keyless) are not supported by this SDK.
     SLH_DSA_SHA2_128S: int = 5
+    ML_DSA_44: int = 6
 
     variant: int
     public_key: asymmetric_crypto.PublicKey
@@ -28,6 +29,8 @@ class PublicKey(asymmetric_crypto.PublicKey):
             self.variant = PublicKey.SECP256K1_ECDSA
         elif isinstance(public_key, slh_dsa_sha2_128s.PublicKey):
             self.variant = PublicKey.SLH_DSA_SHA2_128S
+        elif isinstance(public_key, ml_dsa_44.PublicKey):
+            self.variant = PublicKey.ML_DSA_44
         else:
             raise NotImplementedError()
         self.public_key = public_key
@@ -60,6 +63,8 @@ class PublicKey(asymmetric_crypto.PublicKey):
             public_key = secp256k1_ecdsa.PublicKey.deserialize(deserializer)
         elif variant == PublicKey.SLH_DSA_SHA2_128S:
             public_key = slh_dsa_sha2_128s.PublicKey.deserialize(deserializer)
+        elif variant == PublicKey.ML_DSA_44:
+            public_key = ml_dsa_44.PublicKey.deserialize(deserializer)
         else:
             raise InvalidTypeError(f"Invalid type: {variant}")
 
@@ -77,6 +82,7 @@ class Signature(asymmetric_crypto.Signature):
     SECP256K1_ECDSA: int = 1
     # Variants 2-3 (WebAuthn, keyless) are not supported by this SDK.
     SLH_DSA_SHA2_128S: int = 4
+    ML_DSA_44: int = 5
 
     variant: int
     signature: asymmetric_crypto.Signature
@@ -88,6 +94,8 @@ class Signature(asymmetric_crypto.Signature):
             self.variant = Signature.SECP256K1_ECDSA
         elif isinstance(signature, slh_dsa_sha2_128s.Signature):
             self.variant = Signature.SLH_DSA_SHA2_128S
+        elif isinstance(signature, ml_dsa_44.Signature):
+            self.variant = Signature.ML_DSA_44
         else:
             raise NotImplementedError()
         self.signature = signature
@@ -110,6 +118,8 @@ class Signature(asymmetric_crypto.Signature):
             signature = secp256k1_ecdsa.Signature.deserialize(deserializer)
         elif variant == Signature.SLH_DSA_SHA2_128S:
             signature = slh_dsa_sha2_128s.Signature.deserialize(deserializer)
+        elif variant == Signature.ML_DSA_44:
+            signature = ml_dsa_44.Signature.deserialize(deserializer)
         else:
             raise InvalidTypeError(f"Invalid type: {variant}")
 
@@ -198,8 +208,8 @@ class MultiPublicKey(asymmetric_crypto.PublicKey):
                     return False
                 if not self.keys[idx].verify(data, member_signature):
                     return False
-        except ImportError:
-            # A missing optional backend is a configuration error, not a bad signature.
+        except (ImportError, RuntimeError):
+            # A missing optional or OpenSSL backend is a configuration error, not a bad signature.
             raise
         except Exception:
             return False

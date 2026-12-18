@@ -1,8 +1,9 @@
 """MultiKeyAccount — a K-of-N account whose keys may mix schemes.
 
-Each member key can be Ed25519, Secp256k1, or SLH-DSA-SHA2-128s. The account
-address is derived from the :class:`MultiKeyPublicKey` with authentication
-scheme ``0x03``; transactions carry an ``AccountAuthenticator::MultiKey``.
+Each member key can be Ed25519, Secp256k1, SLH-DSA-SHA2-128s, or ML-DSA-44. The
+account address is derived from the :class:`MultiKeyPublicKey` with
+authentication scheme ``0x03``; transactions carry an
+``AccountAuthenticator::MultiKey``.
 """
 
 from __future__ import annotations
