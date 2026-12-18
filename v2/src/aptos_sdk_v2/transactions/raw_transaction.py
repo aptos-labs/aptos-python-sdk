@@ -7,6 +7,7 @@ import hashlib
 from ..bcs import Deserializer, Serializer
 from ..crypto.ed25519 import Ed25519PublicKey, Ed25519Signature
 from ..crypto.keys import PrivateKey, PublicKey, Signature
+from ..crypto.ml_dsa_44 import MlDsa44PublicKey
 from ..crypto.multi_key import MultiKeyPublicKey, simulation_signature
 from ..crypto.secp256k1 import Secp256k1PublicKey
 from ..crypto.single_key import AnyPublicKey
@@ -40,17 +41,20 @@ def _sign_internal(keyed_data: bytes, key: PrivateKey) -> AccountAuthenticator:
 def _sign_simulated(keyed_data: bytes, key: PublicKey) -> AccountAuthenticator:
     """Create a zero-signature authenticator for simulation.
 
-    Each placeholder signature has the real size for its scheme (7,856 bytes
-    for SLH-DSA-SHA2-128s) so simulated gas matches the real transaction. A
-    :class:`MultiKeyPublicKey` gets ``signatures_required`` placeholders for
-    the signer set :func:`preferred_signer_indices` picks (non-SLH keys first);
-    use ``MultiKeyAccount.sign_simulated`` to simulate a specific signer set.
+    Each placeholder signature has the real size for its scheme (2,420 bytes
+    for ML-DSA-44; 7,856 bytes for SLH-DSA-SHA2-128s) so simulated gas matches
+    the real transaction. A :class:`MultiKeyPublicKey` gets
+    ``signatures_required`` placeholders for the signer set
+    :func:`preferred_signer_indices` picks (smaller signatures first); use
+    ``MultiKeyAccount.sign_simulated`` to simulate a specific signer set.
     """
     if isinstance(key, MultiKeyPublicKey):
         return AccountAuthenticator(MultiKeyAuthenticator(key, key.simulation_signature()))
     if isinstance(key, Ed25519PublicKey):
         return AccountAuthenticator(Ed25519Authenticator(key, Ed25519Signature(b"\x00" * 64)))
-    if isinstance(key, AnyPublicKey | Secp256k1PublicKey | SlhDsaSha2128sPublicKey):
+    if isinstance(
+        key, AnyPublicKey | Secp256k1PublicKey | SlhDsaSha2128sPublicKey | MlDsa44PublicKey
+    ):
         any_key = AnyPublicKey(key)
         return AccountAuthenticator(SingleKeyAuthenticator(any_key, simulation_signature(any_key)))
     raise NotImplementedError(f"Unsupported key type for simulation: {type(key).__name__}")

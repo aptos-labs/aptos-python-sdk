@@ -12,6 +12,7 @@ from . import (
     asymmetric_crypto,
     asymmetric_crypto_wrapper,
     ed25519,
+    ml_dsa_44,
     secp256k1_ecdsa,
     slh_dsa_sha2_128s,
 )
@@ -42,6 +43,8 @@ def _private_key_from_str(key: str) -> asymmetric_crypto.PrivateKey:
         return secp256k1_ecdsa.PrivateKey.from_str(key)
     if key.startswith(prefixes[asymmetric_crypto.PrivateKeyVariant.SlhDsaSha2128s]):
         return slh_dsa_sha2_128s.PrivateKey.from_str(key)
+    if key.startswith(prefixes[asymmetric_crypto.PrivateKeyVariant.MlDsa44]):
+        return ml_dsa_44.PrivateKey.from_str(key)
     return ed25519.PrivateKey.from_str(key)
 
 
@@ -92,11 +95,29 @@ class Account:
         return cls.from_private_key(slh_dsa_sha2_128s.PrivateKey.random())
 
     @classmethod
+    def generate_ml_dsa_44(cls) -> Account:
+        """Generate a new ML-DSA-44 (post-quantum) SingleKey account.
+
+        :returns: A new Account with a freshly generated ML-DSA-44 key pair.
+        """
+        return cls.from_private_key(ml_dsa_44.PrivateKey.random())
+
+    @classmethod
+    def from_ml_dsa_44_mnemonic(cls, phrase: str, path: str = "m/44'/637'/0'/0'/0'") -> Account:
+        """Derive an ML-DSA-44 SingleKey account from a BIP-39 English mnemonic phrase.
+
+        :param phrase: The BIP-39 English mnemonic phrase.
+        :param path: Hardened Aptos BIP-44 derivation path (default ``m/44'/637'/0'/0'/0'``).
+        :returns: An Account derived from the mnemonic and path.
+        """
+        return cls.from_private_key(ml_dsa_44.PrivateKey.from_derivation_path(path, phrase))
+
+    @classmethod
     def from_private_key(cls, private_key: asymmetric_crypto.PrivateKey) -> Account:
         """Create an Account from a private key, deriving its address.
 
-        Ed25519 keys use the legacy Ed25519 authentication key scheme; secp256k1 and
-        SLH-DSA-SHA2-128s keys use the SingleKey scheme.
+        Ed25519 keys use the legacy Ed25519 authentication key scheme; secp256k1,
+        SLH-DSA-SHA2-128s, and ML-DSA-44 keys use the SingleKey scheme.
 
         :param private_key: The account's private key.
         :returns: An Account at the address derived from the key.
@@ -108,8 +129,9 @@ class Account:
     def load_key(cls, key: str) -> Account:
         """Create an Account from a private key string.
 
-        The scheme is chosen from the AIP-80 prefix (``secp256k1-priv-`` or
-        ``slh-dsa-sha2-128s-priv-``); any other string is parsed as an Ed25519 key.
+        The scheme is chosen from the AIP-80 prefix (``secp256k1-priv-``,
+        ``slh-dsa-sha2-128s-priv-``, or ``ml-dsa-44-priv-``); any other string is parsed
+        as an Ed25519 key.
 
         :param key: Hex-encoded or AIP-80 private key string.
         :returns: An Account derived from the given private key.
@@ -193,7 +215,18 @@ def _simulation_signature(
         return ed25519.Signature(b"\x00" * ed25519.Signature.LENGTH)
     if public_key.variant == asymmetric_crypto_wrapper.PublicKey.SECP256K1_ECDSA:
         return secp256k1_ecdsa.Signature(b"\x00" * secp256k1_ecdsa.Signature.LENGTH)
+    if public_key.variant == asymmetric_crypto_wrapper.PublicKey.ML_DSA_44:
+        return ml_dsa_44.Signature(b"\x00" * ml_dsa_44.Signature.LENGTH)
     return slh_dsa_sha2_128s.Signature(b"\x00" * slh_dsa_sha2_128s.Signature.LENGTH)
+
+
+def _signer_size_rank(variant: int) -> int:
+    """Order signer variants from smallest signature size to largest."""
+    if variant == asymmetric_crypto_wrapper.PublicKey.SLH_DSA_SHA2_128S:
+        return 2
+    if variant == asymmetric_crypto_wrapper.PublicKey.ML_DSA_44:
+        return 1
+    return 0
 
 
 #: aptos-core ``max_transaction_size_in_bytes`` (64 KiB, BCS ``SignedTransaction``).
@@ -211,15 +244,16 @@ def _preferred_signer_indices(
     multi_public_key: asymmetric_crypto_wrapper.MultiPublicKey, available: Iterable[int]
 ) -> List[int]:
     """
-    Pick ``threshold`` of the ``available`` key indices, ascending: non-SLH-DSA keys first
-    (small, fast signatures), then the lowest index. This is also the smallest signer set,
-    so if it does not fit in a transaction, no set drawn from ``available`` does.
+    Pick ``threshold`` of the ``available`` key indices, ascending: keys with smaller
+    signatures first (Ed25519 / secp256k1, then ML-DSA-44, then SLH-DSA-SHA2-128s), then
+    the lowest index. This is also the smallest signer set, so if it does not fit in a
+    transaction, no set drawn from ``available`` does.
     """
     keys = multi_public_key.keys
     candidates = sorted(
         set(available),
         key=lambda i: (
-            keys[i].variant == asymmetric_crypto_wrapper.PublicKey.SLH_DSA_SHA2_128S,
+            _signer_size_rank(keys[i].variant),
             i,
         ),
     )
@@ -259,21 +293,32 @@ def _ensure_fits_max_transaction_size(
 ) -> None:
     """
     Raise :class:`~aptos_sdk.errors.TransactionTooLargeError` if a transaction signed by
-    ``indices`` can never fit in 64 KiB. Call before signing: SLH-DSA signatures are slow
-    to produce and ~7.9 KB each, so more than 8 of them can never be submitted.
+    ``indices`` can never fit in 64 KiB. Call before signing: large post-quantum
+    signatures (2,420 B for ML-DSA-44, 7,856 B for SLH-DSA-SHA2-128s) can exceed the cap.
     """
     lower_bound = _signed_transaction_size_lower_bound(multi_public_key, indices)
     if lower_bound > MAX_TRANSACTION_SIZE_IN_BYTES:
+        num_mldsa = sum(
+            1
+            for i in indices
+            if multi_public_key.keys[i].variant == asymmetric_crypto_wrapper.PublicKey.ML_DSA_44
+        )
         num_slh = sum(
             1
             for i in indices
             if multi_public_key.keys[i].variant
             == asymmetric_crypto_wrapper.PublicKey.SLH_DSA_SHA2_128S
         )
+        parts: List[str] = []
+        if num_mldsa:
+            parts.append(f"{num_mldsa} ML-DSA-44")
+        if num_slh:
+            parts.append(f"{num_slh} SLH-DSA-SHA2-128s")
+        breakdown = f" ({', '.join(parts)})" if parts else ""
         raise TransactionTooLargeError(
             lower_bound,
             MAX_TRANSACTION_SIZE_IN_BYTES,
-            f"MultiKey signature from {len(indices)} signer(s) ({num_slh} SLH-DSA-SHA2-128s)",
+            f"MultiKey signature from {len(indices)} signer(s){breakdown}",
         )
 
 
@@ -295,16 +340,16 @@ class MultiKeyAccount:
     """
     An account controlled by a K-of-N MultiKey (authentication key scheme 3).
 
-    Members may mix Ed25519, secp256k1, and SLH-DSA-SHA2-128s keys. The account holds the
-    private keys of some (at least ``threshold``) of the members and signs with
-    ``threshold`` of them, preferring non-SLH-DSA keys (smaller and faster signatures)
-    and then the lowest index.
+    Members may mix Ed25519, secp256k1, SLH-DSA-SHA2-128s, and ML-DSA-44 keys. The account
+    holds the private keys of some (at least ``threshold``) of the members and signs with
+    ``threshold`` of them, preferring keys with smaller signatures (Ed25519 / secp256k1,
+    then ML-DSA-44, then SLH-DSA-SHA2-128s) and then the lowest index.
 
-    A signed transaction may be at most 64 KiB, which holds at most 8 SLH-DSA-SHA2-128s
-    signatures. MultiKeys where no ``threshold``-sized signer set could ever fit are
-    rejected with :class:`~aptos_sdk.errors.InvalidKeyError`, and signing raises
-    :class:`~aptos_sdk.errors.TransactionTooLargeError` *before* producing any signature
-    if the held keys only allow a signer set that is too large.
+    A signed transaction may be at most 64 KiB, which holds at most 17 ML-DSA-44 or 8
+    SLH-DSA-SHA2-128s signatures. MultiKeys where no ``threshold``-sized signer set could
+    ever fit are rejected with :class:`~aptos_sdk.errors.InvalidKeyError`, and signing
+    raises :class:`~aptos_sdk.errors.TransactionTooLargeError` *before* producing any
+    signature if the held keys only allow a signer set that is too large.
     """
 
     multi_public_key: asymmetric_crypto_wrapper.MultiPublicKey

@@ -19,12 +19,14 @@ class PrivateKeyVariant(Enum):
     ED25519 = "ed25519"
     SECP256K1 = "secp256k1"
     SLH_DSA_SHA2_128S = "slh-dsa-sha2-128s"
+    ML_DSA_44 = "ml-dsa-44"
 
 
 AIP80_PREFIXES: dict[PrivateKeyVariant, str] = {
     PrivateKeyVariant.ED25519: "ed25519-priv-",
     PrivateKeyVariant.SECP256K1: "secp256k1-priv-",
     PrivateKeyVariant.SLH_DSA_SHA2_128S: "slh-dsa-sha2-128s-priv-",
+    PrivateKeyVariant.ML_DSA_44: "ml-dsa-44-priv-",
 }
 
 
