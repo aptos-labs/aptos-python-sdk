@@ -80,9 +80,11 @@ class Deserializer:
     ) -> Dict[typing.Any, typing.Any]:
         length = self.uleb128()
         values: Dict = {}
-        while len(values) < length:
+        for _ in range(length):
             key = key_decoder(self)
             value = value_decoder(self)
+            if key in values:
+                raise DeserializationError(f"Duplicate key in map: {key!r}")
             values[key] = value
         return values
 
@@ -441,6 +443,21 @@ class Test(unittest.TestCase):
         out_value = der.uleb128()
 
         self.assertEqual(in_value, out_value)
+
+
+
+    def test_map_duplicate_key_rejected(self):
+        ser = Serializer()
+        ser.uleb128(2)
+        ser.str("a")
+        ser.u8(1)
+        ser.str("a")
+        ser.u8(2)
+        ser.str("b")
+        ser.u8(99)
+        der = Deserializer(ser.output())
+        with self.assertRaises(DeserializationError):
+            der.map(Deserializer.str, Deserializer.u8)
 
 
 if __name__ == "__main__":
