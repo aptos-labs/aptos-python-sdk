@@ -33,9 +33,9 @@ type AnyRawTransaction = RawTransaction | MultiAgentRawTransaction | FeePayerRaw
 def _ensure_some_signer_set_fits(public_key: MultiKeyPublicKey) -> None:
     """Reject key sets where every threshold-sized signer set is too large.
 
-    The smallest signer set uses every non-SLH key before any SLH-DSA key, so
-    if even that cannot fit in a 64 KiB transaction, the account can never
-    submit one.
+    The smallest signer set orders keys by ascending signature size (classical
+    Ed25519 / Secp256k1 < ML-DSA-44 < SLH-DSA-SHA2-128s), so if even that
+    cannot fit in a 64 KiB transaction, the account can never submit one.
     """
     indices = preferred_signer_indices(public_key, range(len(public_key.public_keys)))
     try:
@@ -53,9 +53,9 @@ class MultiKeyAccount:
     ``signers`` may be any subset of the member keys (``PrivateKey`` or
     :class:`Account`); each is matched to its index in ``multi_key``. Signing
     needs at least ``signatures_required`` of them. By default the signer set
-    prefers non-SLH-DSA keys (small, fast signatures) and then the lowest
-    index; pass ``indices`` to :meth:`sign_with` / :meth:`sign_transaction`
-    to choose explicitly.
+    prefers keys with smaller signatures (classical Ed25519 / Secp256k1 <
+    ML-DSA-44 < SLH-DSA-SHA2-128s) and then the lowest index; pass ``indices``
+    to :meth:`sign_with` / :meth:`sign_transaction` to choose explicitly.
     """
 
     __slots__ = ("_address", "_multi_key", "_signers")
@@ -155,8 +155,8 @@ class MultiKeyAccount:
         """Sign ``data`` with the keys at ``indices`` (default: :meth:`default_indices`).
 
         Raises :class:`~aptos_sdk_v2.errors.TransactionTooLargeError` *before*
-        signing if the signature could never fit in a 64 KiB transaction (more
-        than 8 SLH-DSA-SHA2-128s signatures).
+        signing if the signature could never fit in a 64 KiB transaction (at
+        most 17 ML-DSA-44 or 8 SLH-DSA-SHA2-128s signatures).
         """
         chosen = self._resolve_indices(indices)
         ensure_fits_max_transaction_size(self._multi_key, chosen)

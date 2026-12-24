@@ -217,7 +217,9 @@ def _simulation_signature(
         return secp256k1_ecdsa.Signature(b"\x00" * secp256k1_ecdsa.Signature.LENGTH)
     if public_key.variant == asymmetric_crypto_wrapper.PublicKey.ML_DSA_44:
         return ml_dsa_44.Signature(b"\x00" * ml_dsa_44.Signature.LENGTH)
-    return slh_dsa_sha2_128s.Signature(b"\x00" * slh_dsa_sha2_128s.Signature.LENGTH)
+    if public_key.variant == asymmetric_crypto_wrapper.PublicKey.SLH_DSA_SHA2_128S:
+        return slh_dsa_sha2_128s.Signature(b"\x00" * slh_dsa_sha2_128s.Signature.LENGTH)
+    raise InvalidKeyError(f"Unsupported public key variant for simulation: {public_key.variant}")
 
 
 def _signer_size_rank(variant: int) -> int:

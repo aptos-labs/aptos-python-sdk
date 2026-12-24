@@ -174,12 +174,25 @@ class TestFormattingAndValidation:
         assert MlDsa44Signature.from_str(str(sig)) == sig
         assert MlDsa44Signature.from_str(sig.data().hex()) == sig
 
+        raw_hex = bytes(range(32)).hex()
         with pytest.raises(InvalidKeyError):
             MlDsa44PrivateKey.from_str(sk.hex(), strict=True)
         with pytest.raises(InvalidKeyError):
             MlDsa44PrivateKey.from_hex(bytes(range(32)), strict=True)
         with pytest.raises(InvalidKeyError):
             MlDsa44PrivateKey.from_str(f"ed25519-priv-{sk.hex()}", strict=True)
+        for bad_strict in (
+            f"ml-dsa-44-priv-{raw_hex}",
+            f"ml-dsa-44-priv-0X{raw_hex}",
+            f"ml-dsa-44-priv- 0x{raw_hex}",
+            f"ml-dsa-44-priv-0x{raw_hex} ",
+        ):
+            with pytest.raises(InvalidKeyError):
+                MlDsa44PrivateKey.from_str(bad_strict, strict=True)
+            with pytest.raises(InvalidKeyError):
+                MlDsa44PrivateKey.from_hex(bad_strict, strict=True)
+        # Non-strict mode still accepts prefix without 0x.
+        assert MlDsa44PrivateKey.from_str(f"ml-dsa-44-priv-{raw_hex}", strict=False) == sk
 
     @pytest.mark.parametrize("bad_len", [0, 1, 31, 33, 48, 64, 2560])
     def test_private_key_length_validation(self, bad_len: int):
@@ -435,6 +448,9 @@ class TestHdDerivation:
             "m/44'/637'/-1'/0'/0'",
             "m/44'/637'//0'/0'",
             "m/44'/637'/٠'/0'/0'",
+            "m/44'/637'/00'/0'/0'",
+            "m/44'/637'/0'/01'/0'",
+            "m/44'/637'/0'/0'/007'",
             "x/44'/637'/0'/0'/0'",
             "m",
         ],
@@ -446,7 +462,9 @@ class TestHdDerivation:
         with pytest.raises(InvalidMnemonicError):
             derive_ml_dsa_44_private_key(mnemonic, bad_path)
 
-    @pytest.mark.parametrize("bad_inner_path", ["x/0'", "m/", "m/0", "m/2147483648'", ""])
+    @pytest.mark.parametrize(
+        "bad_inner_path", ["x/0'", "m/", "m/0", "m/2147483648'", "m/00'", "m/0'/01'", ""]
+    )
     def test_invalid_inner_paths_rejected(self, bad_inner_path: str):
         with pytest.raises(InvalidKeyError):
             MlDsa44PrivateKey.from_derivation_path_inner(bad_inner_path, SLIP_0010_SEED)

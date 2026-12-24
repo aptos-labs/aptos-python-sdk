@@ -38,6 +38,8 @@ from .keys import PrivateKeyVariant, hex_to_bytes, parse_hex_input
 from .keys import PublicKey as PublicKeyBase
 from .keys import Signature as SignatureBase
 
+#: AIP-80 prefix for ML-DSA-44 private-key strings.
+PRIVATE_KEY_PREFIX = "ml-dsa-44-priv-"
 #: Optional AIP-80 prefix for ML-DSA-44 public-key strings.
 PUBLIC_KEY_PREFIX = "ml-dsa-44-pub-"
 #: Optional AIP-80 prefix for ML-DSA-44 signature strings.
@@ -87,7 +89,12 @@ def _parse_hardened_index(segment: str, path: str) -> int:
             f"Invalid derivation path {path}: ML-DSA-44 supports hardened derivation only"
         )
     digits = segment[:-1]
-    if not digits or not digits.isascii() or not digits.isdigit():
+    if (
+        not digits
+        or not digits.isascii()
+        or not digits.isdigit()
+        or (len(digits) > 1 and digits[0] == "0")
+    ):
         raise InvalidKeyError(f"Invalid derivation path {path}")
     index = int(digits)
     if index >= _HARDENED_OFFSET:
@@ -155,11 +162,12 @@ class MlDsa44PrivateKey(PrivateKeyBase):
 
     @classmethod
     def from_str(cls, value: str, strict: bool | None = None) -> MlDsa44PrivateKey:
-        raw = parse_hex_input(value, PrivateKeyVariant.ML_DSA_44, strict)
-        return cls(raw)
+        return cls.from_hex(value, strict)
 
     @classmethod
     def from_hex(cls, value: str | bytes, strict: bool | None = None) -> MlDsa44PrivateKey:
+        if strict and isinstance(value, str) and not value.startswith(f"{PRIVATE_KEY_PREFIX}0x"):
+            raise InvalidKeyError("Invalid HexString input. Must be AIP-80 compliant string.")
         raw = parse_hex_input(value, PrivateKeyVariant.ML_DSA_44, strict)
         return cls(raw)
 

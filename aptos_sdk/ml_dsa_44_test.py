@@ -34,6 +34,7 @@ from .account import (
     _ensure_fits_max_transaction_size,
     _preferred_signer_indices,
     _signed_transaction_size_lower_bound,
+    _simulation_signature,
 )
 from .account_address import AccountAddress
 from .authenticator import (
@@ -201,6 +202,7 @@ class TestMlDsa44Crypto(unittest.TestCase):
         self.assertEqual(sig1.__eq__(object()), NotImplemented)
 
     def test_strict_validation(self):
+        raw_hex = "00" * 32
         for bad_len in (0, 31, 33, 64, 2560):
             with self.assertRaises(InvalidKeyError):
                 ml_dsa_44.PrivateKey(b"\x00" * bad_len)
@@ -208,8 +210,26 @@ class TestMlDsa44Crypto(unittest.TestCase):
             ml_dsa_44.PrivateKey("not-bytes")  # type: ignore[arg-type]
         with self.assertRaises(InvalidKeyError):
             ml_dsa_44.PrivateKey.from_hex(b"\x00" * 32, strict=True)
-        with self.assertRaises(ValueError):
-            ml_dsa_44.PrivateKey.from_str("0x" + "00" * 32, strict=True)
+        with self.assertRaises(TypeError):
+            ml_dsa_44.PrivateKey.from_hex(123, strict=True)  # type: ignore[arg-type]
+        for bad_strict in (
+            f"0x{raw_hex}",
+            raw_hex,
+            f"ed25519-priv-0x{raw_hex}",
+            f"ml-dsa-44-priv-{raw_hex}",
+            f"ml-dsa-44-priv-0X{raw_hex}",
+            f"ml-dsa-44-priv- 0x{raw_hex}",
+            f"ml-dsa-44-priv-0x{raw_hex} ",
+        ):
+            with self.assertRaises(InvalidKeyError):
+                ml_dsa_44.PrivateKey.from_str(bad_strict, strict=True)
+            with self.assertRaises(InvalidKeyError):
+                ml_dsa_44.PrivateKey.from_hex(bad_strict, strict=True)
+        # Non-strict mode still accepts prefix without 0x.
+        self.assertEqual(
+            ml_dsa_44.PrivateKey.from_str(f"ml-dsa-44-priv-{raw_hex}", strict=False),
+            ml_dsa_44.PrivateKey(b"\x00" * 32),
+        )
 
         for bad_len in (0, 32, 1311, 1313):
             with self.assertRaises(InvalidKeyError):
@@ -420,11 +440,14 @@ class TestMlDsa44HdDerivation(unittest.TestCase):
             "m/44'/637'/0'/0'",
             "m/44'/637'/2147483648'/0'/0'",
             "m/44'/637'/٠'/0'/0'",
+            "m/44'/637'/00'/0'/0'",
+            "m/44'/637'/0'/01'/0'",
+            "m/44'/637'/0'/0'/007'",
         ):
             with self.assertRaises(InvalidKeyError):
                 ml_dsa_44.PrivateKey.from_derivation_path(bad_path, MNEMONIC_VECTORS[0][0])
 
-        for bad_inner in ("x/0'", "m/", "m/0", "m/2147483648'"):
+        for bad_inner in ("x/0'", "m/", "m/0", "m/2147483648'", "m/00'", "m/0'/01'"):
             with self.assertRaises(InvalidKeyError):
                 ml_dsa_44.PrivateKey.from_derivation_path_inner(bad_inner, SLIP_0010_SEED)
 
@@ -459,6 +482,12 @@ class TestMlDsa44MultiKeyCapAndGuard(unittest.TestCase):
         secp_pk = secp256k1_ecdsa.PrivateKey.random().public_key()
         mk_mixed = asymmetric_crypto_wrapper.MultiPublicKey([slh_pk, ml_pk, ed_pk, secp_pk], 3)
         self.assertEqual(_preferred_signer_indices(mk_mixed, range(4)), [1, 2, 3])
+
+        # Unknown key variant raises InvalidKeyError in _simulation_signature.
+        unknown_pk = mock.Mock(spec=asymmetric_crypto_wrapper.PublicKey)
+        unknown_pk.variant = 99
+        with self.assertRaisesRegex(InvalidKeyError, "Unsupported public key variant"):
+            _simulation_signature(unknown_pk)
 
     def test_unsupported_openssl_guard(self):
         pk_hex = CRYPTO_VECTORS["seed_vector"]["public_key_hex"]

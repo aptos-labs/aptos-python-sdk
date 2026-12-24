@@ -94,7 +94,12 @@ def _parse_hardened_index(segment: str, path: str) -> int:
             f"Invalid derivation path {path}: ML-DSA-44 supports hardened derivation only"
         )
     digits = segment[:-1]
-    if not digits or not digits.isascii() or not digits.isdigit():
+    if (
+        not digits
+        or not digits.isascii()
+        or not digits.isdigit()
+        or (len(digits) > 1 and digits[0] == "0")
+    ):
         raise InvalidKeyError(f"Invalid derivation path {path}")
     index = int(digits)
     if index >= _HARDENED_OFFSET:
@@ -162,13 +167,19 @@ class PrivateKey(asymmetric_crypto.PrivateKey):
         Hex is parsed strictly: whitespace, stray characters, and odd lengths are rejected.
 
         :param value: A hex string, byte array, or AIP-80 compliant string.
-        :param strict: If true, the value MUST be an AIP-80 compliant string.
+        :param strict: If true, the value MUST be an AIP-80 compliant string
+            (``ml-dsa-44-priv-0x<hex>``).
         :return: Parsed ML-DSA-44 private key.
         """
-        if isinstance(value, bytes) and strict:
-            raise InvalidKeyError(
-                "Invalid HexString input. Must be AIP-80 compliant string, got raw bytes."
-            )
+        if strict:
+            if isinstance(value, bytes):
+                raise InvalidKeyError(
+                    "Invalid HexString input. Must be AIP-80 compliant string, got raw bytes."
+                )
+            if not isinstance(value, str):
+                raise TypeError("Input value must be a string or bytes.")
+            if not value.startswith(f"{PRIVATE_KEY_PREFIX}0x"):
+                raise InvalidKeyError("Invalid HexString input. Must be AIP-80 compliant string.")
         return cls(
             cls.parse_hex_input(
                 value, asymmetric_crypto.PrivateKeyVariant.MlDsa44, strict, strict_hex=True
