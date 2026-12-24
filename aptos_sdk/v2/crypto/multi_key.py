@@ -34,6 +34,7 @@ from ..errors import (
 from ..types.account_address import AccountAddress
 from .ed25519 import Ed25519Signature
 from .keys import PublicKey, Signature
+from .ml_dsa_44 import MlDsa44Signature
 from .secp256k1 import Secp256k1Signature
 from .single_key import AnyPublicKey, AnyPublicKeyVariant, AnySignature, AnySignatureVariant
 from .slh_dsa_sha2_128s import SlhDsaSha2128sSignature
@@ -51,6 +52,7 @@ _SIGNATURE_VARIANT_FOR_KEY: dict[int, int] = {
     AnyPublicKeyVariant.ED25519: AnySignatureVariant.ED25519,
     AnyPublicKeyVariant.SECP256K1: AnySignatureVariant.SECP256K1,
     AnyPublicKeyVariant.SLH_DSA_SHA2_128S: AnySignatureVariant.SLH_DSA_SHA2_128S,
+    AnyPublicKeyVariant.ML_DSA_44: AnySignatureVariant.ML_DSA_44,
 }
 
 
@@ -118,7 +120,7 @@ def simulation_signature(public_key: AnyPublicKey) -> AnySignature:
 
     Used for transaction simulation: the node skips signature checks there,
     but charges gas by transaction size, so the placeholder must have the
-    real length (7,856 bytes for SLH-DSA-SHA2-128s).
+    real length (2,420 bytes for ML-DSA-44; 7,856 bytes for SLH-DSA-SHA2-128s).
     """
     match public_key.variant:
         case AnyPublicKeyVariant.ED25519:
@@ -127,7 +129,18 @@ def simulation_signature(public_key: AnyPublicKey) -> AnySignature:
             return AnySignature(Secp256k1Signature(b"\x00" * Secp256k1Signature.LENGTH))
         case AnyPublicKeyVariant.SLH_DSA_SHA2_128S:
             return AnySignature(SlhDsaSha2128sSignature(b"\x00" * SlhDsaSha2128sSignature.LENGTH))
+        case AnyPublicKeyVariant.ML_DSA_44:
+            return AnySignature(MlDsa44Signature(b"\x00" * MlDsa44Signature.LENGTH))
     raise InvalidKeyError(f"Unsupported AnyPublicKey variant: {public_key.variant}")
+
+
+def _signer_size_rank(variant: int) -> int:
+    """Order signer variants from smallest signature size to largest."""
+    if variant == AnyPublicKeyVariant.SLH_DSA_SHA2_128S:
+        return 2
+    if variant == AnyPublicKeyVariant.ML_DSA_44:
+        return 1
+    return 0
 
 
 def signed_transaction_size_lower_bound(
@@ -158,33 +171,43 @@ def signed_transaction_size_lower_bound(
 def ensure_fits_max_transaction_size(public_key: MultiKeyPublicKey, indices: Sequence[int]) -> None:
     """Raise :class:`TransactionTooLargeError` if signing with ``indices`` can never fit.
 
-    Call before signing: SLH-DSA signatures are slow to produce and ~7.9 KB
-    each, so more than 8 of them can never be submitted.
+    Call before signing: large post-quantum signatures (2,420 B for ML-DSA-44,
+    7,856 B for SLH-DSA-SHA2-128s) can exceed the 64 KiB transaction cap.
     """
     lower_bound = signed_transaction_size_lower_bound(public_key, indices)
     if lower_bound > MAX_TRANSACTION_SIZE_IN_BYTES:
+        num_mldsa = sum(
+            1 for i in indices if public_key.public_keys[i].variant == AnyPublicKeyVariant.ML_DSA_44
+        )
         num_slh = sum(
             1
             for i in indices
             if public_key.public_keys[i].variant == AnyPublicKeyVariant.SLH_DSA_SHA2_128S
         )
+        parts: list[str] = []
+        if num_mldsa:
+            parts.append(f"{num_mldsa} ML-DSA-44")
+        if num_slh:
+            parts.append(f"{num_slh} SLH-DSA-SHA2-128s")
+        breakdown = f" ({', '.join(parts)})" if parts else ""
         raise TransactionTooLargeError(
             lower_bound,
             MAX_TRANSACTION_SIZE_IN_BYTES,
-            f"MultiKey signature from {len(indices)} signer(s) ({num_slh} SLH-DSA-SHA2-128s)",
+            f"MultiKey signature from {len(indices)} signer(s){breakdown}",
         )
 
 
 def preferred_signer_indices(public_key: MultiKeyPublicKey, available: Iterable[int]) -> list[int]:
     """Pick ``signatures_required`` of the ``available`` key indices, ascending.
 
-    Non-SLH-DSA keys are preferred (small, fast signatures), then the lowest
-    index. Raises :class:`InvalidKeyError` if too few indices are available.
+    Keys with smaller signatures are preferred (Ed25519 / Secp256k1, then
+    ML-DSA-44, then SLH-DSA-SHA2-128s), then the lowest index. Raises
+    :class:`InvalidKeyError` if too few indices are available.
     """
     candidates = sorted(
         set(available),
         key=lambda i: (
-            public_key.public_keys[i].variant == AnyPublicKeyVariant.SLH_DSA_SHA2_128S,
+            _signer_size_rank(public_key.public_keys[i].variant),
             i,
         ),
     )

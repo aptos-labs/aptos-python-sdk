@@ -12,6 +12,7 @@ __all__ = [
     "bcs",
     "ed25519",
     "errors",
+    "ml_dsa_44",
     "package_publisher",
     "secp256k1_ecdsa",
     "slh_dsa_sha2_128s",
