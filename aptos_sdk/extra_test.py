@@ -81,6 +81,7 @@ from .transactions import (
 from .type_tag import (
     AccountAddressTag,
     BoolTag,
+    SignerTag,
     StructTag,
     TypeTag,
     U8Tag,
@@ -89,6 +90,7 @@ from .type_tag import (
     U64Tag,
     U128Tag,
     U256Tag,
+    VectorTag,
 )
 
 
@@ -223,15 +225,18 @@ class TypeTagTests(unittest.TestCase):
         self.assertEqual(tag, round)
         self.assertNotEqual(tag, "x")
 
-    def test_signer_and_vector_unimplemented(self):
+    def test_signer_and_vector_round_trip(self):
+        signer = TypeTag(SignerTag())
         ser = Serializer()
-        ser.uleb128(TypeTag.SIGNER)
-        with self.assertRaises(NotImplementedError):
-            TypeTag.deserialize(Deserializer(ser.output()))
+        signer.serialize(ser)
+        self.assertEqual(ser.output().hex(), "05")
+        self.assertEqual(TypeTag.deserialize(Deserializer(ser.output())), signer)
+
+        vector = TypeTag(VectorTag(TypeTag(U8Tag(0))))
         ser = Serializer()
-        ser.uleb128(TypeTag.VECTOR)
-        with self.assertRaises(NotImplementedError):
-            TypeTag.deserialize(Deserializer(ser.output()))
+        vector.serialize(ser)
+        self.assertEqual(ser.output().hex(), "0601")
+        self.assertEqual(TypeTag.deserialize(Deserializer(ser.output())), vector)
 
 
 class AsymmetricCryptoWrapperTests(unittest.TestCase):
