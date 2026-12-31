@@ -11,6 +11,10 @@ from typing import List, Tuple
 from .account_address import AccountAddress
 from .bcs import Deserializable, Deserializer, Serializable, Serializer
 
+# Maps variant discriminant to the canonical Move type name. Only primitive
+# variants appear here; VectorTag and StructTag have their own __str__.
+_PRIMITIVE_TYPE_NAMES: typing.Dict[int, str] = {}
+
 
 class TypeTag(Deserializable, Serializable):
     """TypeTag represents a primitive in Move."""
@@ -35,10 +39,21 @@ class TypeTag(Deserializable, Serializable):
     def __eq__(self, other: object) -> bool:
         if not isinstance(other, TypeTag):
             return NotImplemented
-        return self.value.variant() == other.value.variant() and self.value == other.value
+        variant = self.value.variant()
+        if variant != other.value.variant():
+            return False
+        # Primitive variants carry no BCS payload, so two TypeTags with the
+        # same primitive variant are the same Move type regardless of any
+        # placeholder value the tag was constructed with.
+        if variant in _PRIMITIVE_TYPE_NAMES:
+            return True
+        return self.value == other.value
 
     def __str__(self):
-        return self.value.__str__()
+        # Primitive variants render as their Move type name, not their
+        # placeholder value. VectorTag and StructTag provide their own.
+        name = _PRIMITIVE_TYPE_NAMES.get(self.value.variant())
+        return name if name is not None else self.value.__str__()
 
     def __repr__(self):
         return self.__str__()
@@ -46,33 +61,54 @@ class TypeTag(Deserializable, Serializable):
     @classmethod
     def deserialize(cls, deserializer: Deserializer) -> TypeTag:
         variant = deserializer.uleb128()
+        # Primitive variants carry no BCS payload after the discriminant,
+        # so the wrapped tag is built with a placeholder value.
         if variant == TypeTag.BOOL:
-            return cls(BoolTag.deserialize(deserializer))
+            return cls(BoolTag(False))
         elif variant == TypeTag.U8:
-            return cls(U8Tag.deserialize(deserializer))
+            return cls(U8Tag(0))
         elif variant == TypeTag.U16:
-            return cls(U16Tag.deserialize(deserializer))
+            return cls(U16Tag(0))
         elif variant == TypeTag.U32:
-            return cls(U32Tag.deserialize(deserializer))
+            return cls(U32Tag(0))
         elif variant == TypeTag.U64:
-            return cls(U64Tag.deserialize(deserializer))
+            return cls(U64Tag(0))
         elif variant == TypeTag.U128:
-            return cls(U128Tag.deserialize(deserializer))
+            return cls(U128Tag(0))
         elif variant == TypeTag.U256:
-            return cls(U256Tag.deserialize(deserializer))
+            return cls(U256Tag(0))
         elif variant == TypeTag.ACCOUNT_ADDRESS:
-            return cls(AccountAddressTag.deserialize(deserializer))
+            return cls(AccountAddressTag(AccountAddress(b"\x00" * 32)))
         elif variant == TypeTag.SIGNER:
-            raise NotImplementedError
+            return cls(SignerTag())
         elif variant == TypeTag.VECTOR:
-            raise NotImplementedError
+            return cls(VectorTag.deserialize(deserializer))
         elif variant == TypeTag.STRUCT:
             return cls(StructTag.deserialize(deserializer))
         raise NotImplementedError
 
     def serialize(self, serializer: Serializer):
         serializer.uleb128(self.value.variant())
-        serializer.struct(self.value)
+        # Primitive variants (bool, u8 to u256, address, signer) are pure
+        # discriminants in the BCS TypeTag encoding. Only vector and
+        # struct write a payload after the variant index.
+        if isinstance(self.value, (VectorTag, StructTag)):
+            serializer.struct(self.value)
+
+
+_PRIMITIVE_TYPE_NAMES.update(
+    {
+        TypeTag.BOOL: "bool",
+        TypeTag.U8: "u8",
+        TypeTag.U16: "u16",
+        TypeTag.U32: "u32",
+        TypeTag.U64: "u64",
+        TypeTag.U128: "u128",
+        TypeTag.U256: "u256",
+        TypeTag.ACCOUNT_ADDRESS: "address",
+        TypeTag.SIGNER: "signer",
+    }
+)
 
 
 class BoolTag(Deserializable, Serializable):
@@ -275,6 +311,51 @@ class AccountAddressTag(Deserializable, Serializable):
         serializer.struct(self.value)
 
 
+class SignerTag(Deserializable, Serializable):
+    def __eq__(self, other: object) -> bool:
+        if not isinstance(other, SignerTag):
+            return NotImplemented
+        return True
+
+    def __str__(self):
+        return "signer"
+
+    def variant(self):
+        return TypeTag.SIGNER
+
+    @classmethod
+    def deserialize(cls, deserializer: Deserializer) -> SignerTag:
+        return cls()
+
+    def serialize(self, serializer: Serializer):
+        pass
+
+
+class VectorTag(Deserializable, Serializable):
+    element_type: TypeTag
+
+    def __init__(self, element_type: TypeTag):
+        self.element_type = element_type
+
+    def __eq__(self, other: object) -> bool:
+        if not isinstance(other, VectorTag):
+            return NotImplemented
+        return self.element_type == other.element_type
+
+    def __str__(self):
+        return f"vector<{self.element_type}>"
+
+    def variant(self):
+        return TypeTag.VECTOR
+
+    @classmethod
+    def deserialize(cls, deserializer: Deserializer) -> VectorTag:
+        return cls(TypeTag.deserialize(deserializer))
+
+    def serialize(self, serializer: Serializer):
+        serializer.struct(self.element_type)
+
+
 class StructTag(Deserializable, Serializable):
     address: AccountAddress
     module: str
@@ -375,6 +456,58 @@ class StructTag(Deserializable, Serializable):
 
 
 class Test(unittest.TestCase):
+    def test_primitive_type_tags_serialize_to_variant_index_only(self):
+        # In BCS a primitive TypeTag is the variant index alone, with no
+        # payload after it. The placeholder value must not leak into the
+        # bytes, whatever it was constructed with.
+        cases = [
+            (TypeTag(BoolTag(True)), "00"),
+            (TypeTag(U8Tag(5)), "01"),
+            (TypeTag(U64Tag(7)), "02"),
+            (TypeTag(U128Tag(7)), "03"),
+            (
+                TypeTag(AccountAddressTag(AccountAddress.from_str_relaxed("0x1"))),
+                "04",
+            ),
+            (TypeTag(SignerTag()), "05"),
+            (TypeTag(U16Tag(7)), "08"),
+            (TypeTag(U32Tag(7)), "09"),
+            (TypeTag(U256Tag(7)), "0a"),
+        ]
+        for tag, expected_hex in cases:
+            serializer = Serializer()
+            tag.serialize(serializer)
+            self.assertEqual(serializer.output().hex(), expected_hex)
+            # The node's encoding reads back as the same type.
+            decoded = TypeTag.deserialize(Deserializer(bytes.fromhex(expected_hex)))
+            self.assertEqual(decoded, tag)
+            self.assertEqual(str(decoded), str(tag))
+
+    def test_vector_type_tag_round_trip(self):
+        tag = TypeTag(VectorTag(TypeTag(U8Tag(0))))
+        serializer = Serializer()
+        tag.serialize(serializer)
+        self.assertEqual(serializer.output().hex(), "0601")
+        decoded = TypeTag.deserialize(Deserializer(bytes.fromhex("0601")))
+        self.assertEqual(decoded, tag)
+        self.assertEqual(str(decoded), "vector<u8>")
+
+        nested = TypeTag(VectorTag(TypeTag(VectorTag(TypeTag(U64Tag(0))))))
+        serializer = Serializer()
+        nested.serialize(serializer)
+        self.assertEqual(serializer.output().hex(), "060602")
+        self.assertEqual(TypeTag.deserialize(Deserializer(serializer.output())), nested)
+
+    def test_struct_with_primitive_and_vector_type_args(self):
+        tag = StructTag(
+            AccountAddress.from_str_relaxed("0x1"),
+            "coin",
+            "Coin",
+            [TypeTag(U8Tag(0)), TypeTag(VectorTag(TypeTag(BoolTag(False))))],
+        )
+        self.assertEqual(str(tag), "0x1::coin::Coin<u8, vector<bool>>")
+        self.assertEqual(StructTag.from_bytes(tag.to_bytes()), tag)
+
     def test_nested_structs(self):
         l0 = "0x0::l0::L0"
         l10 = "0x1::l10::L10"
