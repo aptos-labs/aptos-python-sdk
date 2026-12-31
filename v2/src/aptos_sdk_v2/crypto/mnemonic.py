@@ -14,6 +14,7 @@ from bip_utils import (
 
 from ..errors import InvalidKeyError, InvalidMnemonicError
 from .ed25519 import Ed25519PrivateKey
+from .ml_dsa_44 import MlDsa44PrivateKey
 from .secp256k1 import Secp256k1PrivateKey
 from .slh_dsa_sha2_128s import SlhDsaSha2128sPrivateKey
 
@@ -137,5 +138,21 @@ def derive_slh_dsa_sha2_128s_private_key(
     """
     try:
         return SlhDsaSha2128sPrivateKey.from_derivation_path(path, phrase)
+    except InvalidKeyError as exc:
+        raise InvalidMnemonicError(str(exc)) from exc
+
+
+def derive_ml_dsa_44_private_key(
+    phrase: str,
+    path: str = DEFAULT_DERIVATION_PATH,
+) -> MlDsa44PrivateKey:
+    """Derive an ML-DSA-44 private key from a BIP-39 English mnemonic phrase.
+
+    Uses SLIP-0010-style hardened derivation with ``"ML-DSA-44 seed"`` as the
+    root HMAC key: requires hardened BIP-44 format ``m/44'/637'/a'/c'/i'`` and
+    validates against the BIP-39 English wordlist and checksum.
+    """
+    try:
+        return MlDsa44PrivateKey.from_derivation_path(path, phrase)
     except InvalidKeyError as exc:
         raise InvalidMnemonicError(str(exc)) from exc

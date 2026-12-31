@@ -38,6 +38,7 @@ class PrivateKeyVariant(Enum):
     Ed25519 = "ed25519"
     Secp256k1 = "secp256k1"
     SlhDsaSha2128s = "slh-dsa-sha2-128s"
+    MlDsa44 = "ml-dsa-44"
 
 
 class PrivateKey(Deserializable, Serializable, Protocol):
@@ -57,6 +58,7 @@ class PrivateKey(Deserializable, Serializable, Protocol):
         PrivateKeyVariant.Ed25519: "ed25519-priv-",
         PrivateKeyVariant.Secp256k1: "secp256k1-priv-",
         PrivateKeyVariant.SlhDsaSha2128s: "slh-dsa-sha2-128s-priv-",
+        PrivateKeyVariant.MlDsa44: "ml-dsa-44-priv-",
     }
 
     @staticmethod

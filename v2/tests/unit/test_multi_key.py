@@ -13,6 +13,9 @@ from aptos_sdk_v2.crypto import (
     AnySignature,
     Ed25519PrivateKey,
     Ed25519Signature,
+    MlDsa44PrivateKey,
+    MlDsa44PublicKey,
+    MlDsa44Signature,
     MultiKey,
     MultiKeyPublicKey,
     MultiKeySignature,
@@ -27,6 +30,7 @@ from aptos_sdk_v2.crypto.multi_key import (
     bitmap_num_bytes,
     create_bitmap,
     ensure_fits_max_transaction_size,
+    preferred_signer_indices,
     signed_transaction_size_lower_bound,
     simulation_signature,
 )
@@ -587,6 +591,73 @@ class TestMultiKeyAccount:
         real_slh = account.sign_transaction(raw, [1, 2])
         assert len(_bcs(sim_slh)) == len(_bcs(real_slh))
         assert not SignedTransaction(raw, sim_slh).verify()
+
+
+class TestMlDsa44MultiKey:
+    def test_ml_dsa_44_17_vs_18_key_cap(self):
+        # 17-of-17 ML-DSA-44 fits under 64 KiB (lower bound 63,621 B <= 65,536 B).
+        pks_17 = [MlDsa44PublicKey(bytes([i]) * MlDsa44PublicKey.LENGTH) for i in range(17)]
+        mk_17 = MultiKeyPublicKey(pks_17, 17)
+        bound_17 = signed_transaction_size_lower_bound(mk_17, list(range(17)))
+        assert bound_17 == 63621
+        assert bound_17 <= MAX_TRANSACTION_SIZE_IN_BYTES
+        ensure_fits_max_transaction_size(mk_17, list(range(17)))
+
+        # 17-of-18 ML-DSA-44 still fits (lower bound 64,936 B <= 65,536 B).
+        pks_18 = [*pks_17, MlDsa44PublicKey(bytes([17]) * MlDsa44PublicKey.LENGTH)]
+        mk_17_of_18 = MultiKeyPublicKey(pks_18, 17)
+        bound_17_of_18 = signed_transaction_size_lower_bound(mk_17_of_18, list(range(17)))
+        assert bound_17_of_18 == 64936
+        assert bound_17_of_18 <= MAX_TRANSACTION_SIZE_IN_BYTES
+        ensure_fits_max_transaction_size(mk_17_of_18, list(range(17)))
+
+        # 18-of-18 ML-DSA-44 exceeds 64 KiB (lower bound 67,359 B > 65,536 B).
+        mk_18 = MultiKeyPublicKey(pks_18, 18)
+        bound_18 = signed_transaction_size_lower_bound(mk_18, list(range(18)))
+        assert bound_18 == 67359
+        assert bound_18 > MAX_TRANSACTION_SIZE_IN_BYTES
+        with pytest.raises(TransactionTooLargeError, match="18 ML-DSA-44"):
+            ensure_fits_max_transaction_size(mk_18, list(range(18)))
+        with pytest.raises(InvalidKeyError, match="18 ML-DSA-44"):
+            MultiKeyAccount(mk_18, [])
+
+        # Mixed ML-DSA-44 + SLH-DSA exceeding cap reports both counts.
+        slh_pks = [SlhDsaSha2128sPublicKey(bytes([i]) * 32) for i in range(8)]
+        mk_mixed_over = MultiKeyPublicKey([*slh_pks, pks_17[0]], 9)
+        with pytest.raises(TransactionTooLargeError, match="1 ML-DSA-44, 8 SLH-DSA-SHA2-128s"):
+            ensure_fits_max_transaction_size(mk_mixed_over, list(range(9)))
+
+    def test_mixed_four_scheme_preference_simulation_and_signing(self):
+        slh = SlhDsaSha2128sPrivateKey(bytes(range(48)))
+        mldsa = MlDsa44PrivateKey(bytes(range(32)))
+        ed = Ed25519PrivateKey.generate()
+        secp = Secp256k1PrivateKey.generate()
+        # Order keys largest-first so preference ordering is non-trivial:
+        # 0: SLH-DSA (7856 B), 1: ML-DSA-44 (2420 B), 2: Ed25519 (64 B), 3: Secp256k1 (64 B)
+        keys = [slh, mldsa, ed, secp]
+        mk = MultiKeyPublicKey([k.public_key() for k in keys], 3)
+
+        # Prefers Ed25519 (2), Secp256k1 (3), and ML-DSA-44 (1) over SLH-DSA (0).
+        assert preferred_signer_indices(mk, range(4)) == [1, 2, 3]
+        assert len(simulation_signature(mk.public_keys[1]).data()) == MlDsa44Signature.LENGTH
+        assert simulation_signature(mk.public_keys[1]).data() == b"\x00" * MlDsa44Signature.LENGTH
+
+        account = MultiKeyAccount.from_private_keys(keys, 3)
+        assert account.default_indices() == [1, 2, 3]
+        raw = _raw(account.address)
+        sim = account.sign_simulated()
+        real = account.sign_transaction(raw)
+        assert len(_bcs(sim)) == len(_bcs(real))
+        assert SignedTransaction(raw, real).verify()
+        assert not SignedTransaction(raw, sim).verify()
+
+        # Scheme mismatch at ML-DSA-44 index is rejected.
+        bad = MultiKeySignature.from_indexed(
+            [(1, ed.sign(MSG)), (2, ed.sign(MSG)), (3, secp.sign(MSG))], 4
+        )
+        assert not mk.verify(MSG, bad)
+        with pytest.raises(InvalidSignatureError):
+            MultiKeyAuthenticator(mk, bad)
 
 
 class TestTransactionApi:

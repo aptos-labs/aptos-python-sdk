@@ -5,9 +5,11 @@ from __future__ import annotations
 from ..crypto.authentication_key import AuthenticationKey
 from ..crypto.ed25519 import Ed25519PrivateKey, Ed25519PublicKey
 from ..crypto.keys import PrivateKey, PublicKey, Signature
+from ..crypto.ml_dsa_44 import MlDsa44PrivateKey
 from ..crypto.mnemonic import (
     DEFAULT_DERIVATION_PATH,
     derive_ed25519_private_key,
+    derive_ml_dsa_44_private_key,
     derive_secp256k1_private_key,
     derive_slh_dsa_sha2_128s_private_key,
 )
@@ -57,6 +59,14 @@ class Account:
         return cls(key, auth_key.account_address())
 
     @classmethod
+    def generate_ml_dsa_44(cls) -> Account:
+        """Generate a new ML-DSA-44 (post-quantum) account."""
+        key = MlDsa44PrivateKey.generate()
+        pub = AnyPublicKey(key.public_key())
+        auth_key = AuthenticationKey.from_public_key(pub)
+        return cls(key, auth_key.account_address())
+
+    @classmethod
     def from_private_key(cls, key: PrivateKey) -> Account:
         """Create an account from an existing private key."""
         pub = key.public_key()
@@ -74,12 +84,17 @@ class Account:
         *,
         secp256k1: bool = False,
         slh_dsa_sha2_128s: bool = False,
+        ml_dsa_44: bool = False,
     ) -> Account:
         """Derive an account from a BIP-39 mnemonic phrase."""
-        if secp256k1 and slh_dsa_sha2_128s:
-            raise ValueError("Only one of secp256k1 / slh_dsa_sha2_128s may be selected")
+        if sum((secp256k1, slh_dsa_sha2_128s, ml_dsa_44)) > 1:
+            raise ValueError(
+                "Only one of secp256k1 / slh_dsa_sha2_128s / ml_dsa_44 may be selected"
+            )
         key: PrivateKey
-        if slh_dsa_sha2_128s:
+        if ml_dsa_44:
+            key = derive_ml_dsa_44_private_key(phrase, path)
+        elif slh_dsa_sha2_128s:
             key = derive_slh_dsa_sha2_128s_private_key(phrase, path)
         elif secp256k1:
             key = derive_secp256k1_private_key(phrase, path)

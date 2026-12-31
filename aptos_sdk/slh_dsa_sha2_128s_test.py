@@ -301,10 +301,10 @@ class SlhDsaKeyTest(unittest.TestCase):
 
 class AnyKeyWrapperTest(unittest.TestCase):
     def test_unsupported_variants(self):
-        for variant in (2, 3, 4):
+        for variant in (2, 3, 4, 7):
             with self.assertRaises(InvalidTypeError):
                 asymmetric_crypto_wrapper.PublicKey.from_bytes(bytes([variant, 0]))
-        for variant in (2, 3, 5):
+        for variant in (2, 3, 6):
             with self.assertRaises(InvalidTypeError):
                 asymmetric_crypto_wrapper.Signature.from_bytes(bytes([variant, 0]))
 

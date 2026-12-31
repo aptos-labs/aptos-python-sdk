@@ -6,6 +6,7 @@ from ..bcs import Deserializer, Serializer
 from ..errors import InvalidKeyError, InvalidSignatureError
 from .ed25519 import Ed25519PublicKey, Ed25519Signature
 from .keys import PublicKey, Signature
+from .ml_dsa_44 import MlDsa44PublicKey, MlDsa44Signature
 from .secp256k1 import Secp256k1PublicKey, Secp256k1Signature
 from .slh_dsa_sha2_128s import SlhDsaSha2128sPublicKey, SlhDsaSha2128sSignature
 
@@ -16,6 +17,7 @@ class AnyPublicKeyVariant:
     # Variants 2 (Secp256r1), 3 (Keyless), and 4 (FederatedKeyless) are reserved
     # for schemes not implemented here.
     SLH_DSA_SHA2_128S = 5
+    ML_DSA_44 = 6
 
 
 class AnySignatureVariant:
@@ -23,6 +25,7 @@ class AnySignatureVariant:
     SECP256K1 = 1
     # Variants 2 (WebAuthn) and 3 (Keyless) are reserved for schemes not implemented here.
     SLH_DSA_SHA2_128S = 4
+    ML_DSA_44 = 5
 
 
 class AnyPublicKey(PublicKey):
@@ -30,7 +33,7 @@ class AnyPublicKey(PublicKey):
 
     __slots__ = ("_inner", "_variant")
 
-    _inner: Ed25519PublicKey | Secp256k1PublicKey | SlhDsaSha2128sPublicKey
+    _inner: Ed25519PublicKey | Secp256k1PublicKey | SlhDsaSha2128sPublicKey | MlDsa44PublicKey
     _variant: int
 
     def __init__(self, inner: PublicKey) -> None:
@@ -46,6 +49,9 @@ class AnyPublicKey(PublicKey):
         elif isinstance(inner, SlhDsaSha2128sPublicKey):
             self._inner = inner
             self._variant = AnyPublicKeyVariant.SLH_DSA_SHA2_128S
+        elif isinstance(inner, MlDsa44PublicKey):
+            self._inner = inner
+            self._variant = AnyPublicKeyVariant.ML_DSA_44
         else:
             raise InvalidKeyError(f"Unsupported key type: {type(inner).__name__}")
 
@@ -86,6 +92,8 @@ class AnyPublicKey(PublicKey):
                 return cls(Secp256k1PublicKey.deserialize(deserializer))
             case AnyPublicKeyVariant.SLH_DSA_SHA2_128S:
                 return cls(SlhDsaSha2128sPublicKey.deserialize(deserializer))
+            case AnyPublicKeyVariant.ML_DSA_44:
+                return cls(MlDsa44PublicKey.deserialize(deserializer))
             case _:
                 raise InvalidKeyError(f"Unknown AnyPublicKey variant: {variant}")
 
@@ -99,7 +107,7 @@ class AnySignature(Signature):
 
     __slots__ = ("_inner", "_variant")
 
-    _inner: Ed25519Signature | Secp256k1Signature | SlhDsaSha2128sSignature
+    _inner: Ed25519Signature | Secp256k1Signature | SlhDsaSha2128sSignature | MlDsa44Signature
     _variant: int
 
     def __init__(self, inner: Signature) -> None:
@@ -115,6 +123,9 @@ class AnySignature(Signature):
         elif isinstance(inner, SlhDsaSha2128sSignature):
             self._inner = inner
             self._variant = AnySignatureVariant.SLH_DSA_SHA2_128S
+        elif isinstance(inner, MlDsa44Signature):
+            self._inner = inner
+            self._variant = AnySignatureVariant.ML_DSA_44
         else:
             raise InvalidSignatureError(f"Unsupported signature type: {type(inner).__name__}")
 
@@ -145,6 +156,8 @@ class AnySignature(Signature):
                 return cls(Secp256k1Signature.deserialize(deserializer))
             case AnySignatureVariant.SLH_DSA_SHA2_128S:
                 return cls(SlhDsaSha2128sSignature.deserialize(deserializer))
+            case AnySignatureVariant.ML_DSA_44:
+                return cls(MlDsa44Signature.deserialize(deserializer))
             case _:
                 raise InvalidSignatureError(f"Unknown AnySignature variant: {variant}")
 

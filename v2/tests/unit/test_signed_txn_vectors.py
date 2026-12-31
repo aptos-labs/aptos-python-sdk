@@ -30,6 +30,9 @@ from aptos_sdk_v2.crypto import (
     AnyPublicKey,
     Ed25519PrivateKey,
     Ed25519Signature,
+    MlDsa44PrivateKey,
+    MlDsa44PublicKey,
+    MlDsa44Signature,
     MultiKeyPublicKey,
     MultiKeySignature,
     SlhDsaSha2128sPrivateKey,
@@ -266,6 +269,159 @@ class TestMultiKey:
         vector_sig = MultiKeySignature.from_indexed(
             [
                 (1, SlhDsaSha2128sSignature.from_str(case["slh_dsa_signature_hex"])),
+                (0, Ed25519Signature.from_str(case["ed25519_signature_hex"])),
+            ],
+            num_keys=len(multi_key),
+        )
+        account_auth = AccountAuthenticator(MultiKeyAuthenticator(multi_key, vector_sig))
+        assert _bcs(account_auth) == case["account_authenticator_bcs_hex"]
+        restored_auth = AccountAuthenticator.deserialize(
+            Deserializer(bytes.fromhex(case["account_authenticator_bcs_hex"]))
+        )
+        assert restored_auth == account_auth
+        _check_signed(SignedTransaction(raw, account_auth), case)
+
+
+ML_DSA_FIXTURE = (
+    Path(__file__).resolve().parents[1] / "fixtures" / "ml_dsa_44_signed_txn_vectors.json"
+)
+
+
+@pytest.fixture(scope="module")
+def mldsa_vectors() -> dict[str, Any]:
+    return json.loads(ML_DSA_FIXTURE.read_text())
+
+
+@pytest.fixture(scope="module")
+def mldsa_account(mldsa_vectors) -> Account:
+    key = MlDsa44PrivateKey.from_str(mldsa_vectors["keys"]["ml_dsa_aip80_private_key"], strict=True)
+    return Account.from_private_key(key)
+
+
+@pytest.fixture(scope="module")
+def mldsa_ed_account(mldsa_vectors) -> Account:
+    key = Ed25519PrivateKey.from_str(mldsa_vectors["keys"]["ed25519_private_key_hex"], strict=False)
+    return Account.from_private_key(key)
+
+
+@pytest.fixture(scope="module")
+def mldsa_multi_key_account(mldsa_ed_account, mldsa_account) -> MultiKeyAccount:
+    return MultiKeyAccount.from_private_keys(
+        [mldsa_ed_account.private_key, mldsa_account.private_key], 2
+    )
+
+
+class TestMlDsa44Keys:
+    def test_addresses(
+        self, mldsa_vectors, mldsa_account, mldsa_ed_account, mldsa_multi_key_account
+    ):
+        keys = mldsa_vectors["keys"]
+        assert mldsa_account.private_key.hex() == "0x" + keys["ml_dsa_seed_hex"]
+        assert str(mldsa_account.public_key) == "0x" + keys["ml_dsa_public_key_hex"]
+        assert str(mldsa_account.address) == keys["ml_dsa_address"]
+        assert str(mldsa_ed_account.public_key) == "0x" + keys["ed25519_public_key_hex"]
+        assert str(mldsa_ed_account.address) == keys["ed25519_address"]
+        assert str(mldsa_multi_key_account.address) == keys["multi_key_address"]
+
+
+class TestMlDsa44SingleSender:
+    def test_vector(self, mldsa_vectors, mldsa_account):
+        case = mldsa_vectors["single_sender"]
+        raw = _raw_txn(case["transaction"])
+        assert raw.sender == mldsa_account.address
+        assert _bcs(raw) == case["raw_txn_bcs_hex"]
+        assert raw.keyed().hex() == case["signing_message_hex"]
+
+        # Fresh hedged signature verifies cleanly against vector PK.
+        auth = mldsa_account.sign_transaction(raw)
+        assert auth.variant == AccountAuthenticator.SINGLE_KEY
+        vector_pk = MlDsa44PublicKey.from_str(mldsa_vectors["keys"]["ml_dsa_public_key_hex"])
+        assert auth.authenticator.public_key == AnyPublicKey(vector_pk)
+        assert vector_pk.verify(raw.keyed(), auth.authenticator.signature.inner)
+        assert SignedTransaction(raw, auth).verify()
+
+        # Vector signature matches BCS and committed hash byte-for-byte.
+        vector_sig = MlDsa44Signature.from_str(case["sender_signature_hex"])
+        assert vector_pk.verify(raw.keyed(), vector_sig)
+        account_auth = AccountAuthenticator(
+            SingleKeyAuthenticator(mldsa_account.public_key, vector_sig)
+        )
+        assert _bcs(account_auth) == case["account_authenticator_bcs_hex"]
+        _check_signed(SignedTransaction(raw, account_auth), case)
+
+
+class TestMlDsa44FeePayer:
+    def test_vector(self, mldsa_vectors, mldsa_account, mldsa_ed_account):
+        case = mldsa_vectors["fee_payer"]
+        raw = _raw_txn(case["transaction"])
+        assert _bcs(raw) == case["raw_txn_bcs_hex"]
+        assert AccountAddress.from_str(case["fee_payer_address"]) == mldsa_ed_account.address
+
+        fp_txn = FeePayerRawTransaction(raw, [], mldsa_ed_account.address)
+        assert fp_txn.keyed().hex() == case["signing_message_hex"]
+
+        fee_payer_auth = mldsa_ed_account.sign_transaction(fp_txn)
+        assert fee_payer_auth.variant == AccountAuthenticator.ED25519
+        assert (
+            fee_payer_auth.authenticator.signature.data().hex() == case["fee_payer_signature_hex"]
+        )
+        assert _bcs(fee_payer_auth) == case["fee_payer_authenticator_bcs_hex"]
+
+        sender_auth = mldsa_account.sign_transaction(fp_txn)
+        vector_pk = MlDsa44PublicKey.from_str(mldsa_vectors["keys"]["ml_dsa_public_key_hex"])
+        assert vector_pk.verify(fp_txn.keyed(), sender_auth.authenticator.signature.inner)
+        sdk_signed = SignedTransaction(
+            raw,
+            Authenticator(
+                FeePayerAuthenticator(sender_auth, [], (mldsa_ed_account.address, fee_payer_auth))
+            ),
+        )
+        assert sdk_signed.verify()
+
+        vector_sender_auth = AccountAuthenticator(
+            SingleKeyAuthenticator(
+                mldsa_account.public_key,
+                MlDsa44Signature.from_str(case["sender_signature_hex"]),
+            )
+        )
+        assert _bcs(vector_sender_auth) == case["sender_authenticator_bcs_hex"]
+        signed = SignedTransaction(
+            raw,
+            Authenticator(
+                FeePayerAuthenticator(
+                    vector_sender_auth, [], (mldsa_ed_account.address, fee_payer_auth)
+                )
+            ),
+        )
+        _check_signed(signed, case)
+
+
+class TestMlDsa44MultiKey:
+    def test_vector(self, mldsa_vectors, mldsa_multi_key_account):
+        case = mldsa_vectors["multi_key"]
+        multi_key = mldsa_multi_key_account.public_key
+        assert _bcs(multi_key) == case["multi_key_bcs_hex"]
+        assert multi_key.auth_key().data.hex() == case["auth_key_hex"]
+        assert MultiKeyPublicKey.from_bytes(bytes.fromhex(case["multi_key_bcs_hex"])) == multi_key
+
+        raw = _raw_txn(case["transaction"])
+        assert raw.sender == mldsa_multi_key_account.address
+        assert _bcs(raw) == case["raw_txn_bcs_hex"]
+        assert raw.keyed().hex() == case["signing_message_hex"]
+
+        auth = mldsa_multi_key_account.sign_transaction(raw)
+        assert auth.variant == AccountAuthenticator.MULTI_KEY
+        sig = auth.authenticator.signature
+        assert sig.indices() == [0, 1]
+        assert sig.bitmap == b"\xc0"
+        assert sig.signatures[0].data().hex() == case["ed25519_signature_hex"]
+        vector_pk = MlDsa44PublicKey.from_str(mldsa_vectors["keys"]["ml_dsa_public_key_hex"])
+        assert vector_pk.verify(raw.keyed(), sig.signatures[1].inner)
+        assert SignedTransaction(raw, auth).verify()
+
+        vector_sig = MultiKeySignature.from_indexed(
+            [
+                (1, MlDsa44Signature.from_str(case["ml_dsa_signature_hex"])),
                 (0, Ed25519Signature.from_str(case["ed25519_signature_hex"])),
             ],
             num_keys=len(multi_key),
