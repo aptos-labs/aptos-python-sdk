@@ -7,7 +7,7 @@ import logging
 import time
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
-from typing import Any, Dict, List, Optional
+from typing import Any, Dict, List, Optional, Tuple
 
 import aiohttp
 import httpx
@@ -39,16 +39,20 @@ _FAUCET_RETRY_MARKERS = (
 )
 
 
+# The request was never sent, so it cannot have had any effect.
+_CONNECTION_NOT_MADE = (httpx.ConnectError, httpx.ConnectTimeout, httpx.PoolTimeout)
+
+
 def _retryable_http_status(status: int) -> bool:
     return status == 429 or status >= 500
 
 
 def _retryable_faucet_error(status: int, body: str) -> bool:
-    if _retryable_http_status(status):
-        return True
-    if status >= 400:
-        return any(marker in body for marker in _FAUCET_RETRY_MARKERS)
-    return False
+    """Whether the faucet certainly did not mint, so that another request is safe.
+
+    Any other 5xx could follow a successful mint, so it is not retried.
+    """
+    return status == 429 or any(marker in body for marker in _FAUCET_RETRY_MARKERS)
 
 
 @dataclass
@@ -64,16 +68,55 @@ class ClientConfig:
     http_retries: int = 3
 
 
-class IndexerClient:
-    """A wrapper around the Aptos Indexer Service on Hasura."""
+class _PooledGraphqlClient(python_graphql_client.GraphqlClient):
+    """A GraphqlClient that reuses connections rather than opening one for every query."""
 
-    client: python_graphql_client.GraphqlClient
+    def __init__(self, endpoint: str, headers: Dict[str, str]):
+        super().__init__(endpoint=endpoint, headers=headers)
+        self._http: Optional[httpx.AsyncClient] = None
+        self._loop: Optional[asyncio.AbstractEventLoop] = None
+
+    async def execute_async(self, query, variables=None, operation_name=None, headers=None):
+        # Pooled connections belong to the event loop that opened them.
+        loop = asyncio.get_running_loop()
+        if self._http is None or self._loop is not loop:
+            self._http = httpx.AsyncClient(timeout=60.0, follow_redirects=True)
+            self._loop = loop
+        body = {"query": query}
+        if variables:
+            body["variables"] = variables
+        if operation_name:
+            body["operationName"] = operation_name
+        response = await self._http.post(
+            self.endpoint, json=body, headers={**self.headers, **(headers or {})}
+        )
+        if response.status_code >= 400:
+            raise IndexerError(f"indexer returned {response.status_code}: {response.text[:500]}")
+        return response.json()
+
+    async def close(self) -> None:
+        if self._http is not None and self._loop is asyncio.get_running_loop():
+            await self._http.aclose()
+        self._http = None
+
+
+class IndexerClient:
+    """A wrapper around the Aptos Indexer Service on Hasura.
+
+    Connections are reused between queries; call :meth:`close` when done.
+    """
+
+    client: _PooledGraphqlClient
 
     def __init__(self, indexer_url: str, bearer_token: Optional[str] = None):
         headers = {}
         if bearer_token:
             headers["Authorization"] = f"Bearer {bearer_token}"
-        self.client = python_graphql_client.GraphqlClient(endpoint=indexer_url, headers=headers)
+        self.client = _PooledGraphqlClient(endpoint=indexer_url, headers=headers)
+
+    async def close(self) -> None:
+        """Close the underlying HTTP connections."""
+        await self.client.close()
 
     async def query(self, query: str, variables: Dict[str, Any]) -> Dict[str, Any]:
         """Execute a GraphQL query against the indexer.
@@ -87,7 +130,8 @@ class IndexerClient:
         try:
             result = await self.client.execute_async(query, variables)
         except (
-            aiohttp.ClientError,  # network / HTTP / decode errors from aiohttp
+            httpx.HTTPError,
+            aiohttp.ClientError,
             asyncio.TimeoutError,
             _json.JSONDecodeError,
             UnicodeDecodeError,
@@ -234,7 +278,7 @@ class RestClient:
         ledger_version: Optional[int] = None,
     ) -> List[Dict[str, Any]]:
         """
-        Retrieves all account resources for a given account and a specific ledger version.
+        Retrieves all account resources for a given account and a specific ledger version, following pagination.
 
         The Aptos nodes prune account state history, via a configurable time window. If the requested ledger version
         has been pruned, the server responds with a 410.
@@ -243,15 +287,70 @@ class RestClient:
         :param ledger_version: Ledger version to get state of account. If not provided, it will be the latest version.
         :return: All account resources for a given account and a specific ledger version.
         """
+        return await self._get_all_account_pages(account_address, "resources", ledger_version)
+
+    async def account_resources_page(
+        self,
+        account_address: AccountAddress,
+        ledger_version: Optional[int] = None,
+        limit: Optional[int] = None,
+        start: Optional[str] = None,
+    ) -> Tuple[List[Dict[str, Any]], Optional[str]]:
+        """
+        Retrieves one page of account resources.
+
+        :param account_address: Address of the account, with or without a '0x' prefix.
+        :param ledger_version: Ledger version to read. Pass the same one for every page to read a consistent snapshot.
+        :param limit: Max number of resources to retrieve. If not provided, defaults to default page size.
+        :param start: Cursor returned with the previous page.
+        :return: The resources, and the cursor of the next page or None on the last page.
+        """
+        items, cursor, _ = await self._get_account_page(
+            account_address, "resources", ledger_version, limit, start
+        )
+        return items, cursor
+
+    async def _get_account_page(
+        self,
+        account_address: AccountAddress,
+        kind: str,
+        ledger_version: Optional[int | str],
+        limit: Optional[int],
+        start: Optional[str],
+    ) -> Tuple[List[Dict[str, Any]], Optional[str], Optional[str]]:
+        """Returns the items, the cursor of the next page, and the ledger version read."""
         response = await self._get(
-            endpoint=f"accounts/{account_address}/resources",
-            params={"ledger_version": ledger_version},
+            endpoint=f"accounts/{account_address}/{kind}",
+            params={"ledger_version": ledger_version, "limit": limit, "start": start},
         )
         if response.status_code == 404:
             raise AccountNotFound(f"{account_address}", account_address)
         if response.status_code >= 400:
             raise ApiError(f"{response.text} - {account_address}", response.status_code)
-        return response.json()
+        return (
+            response.json(),
+            response.headers.get("x-aptos-cursor"),
+            response.headers.get("x-aptos-ledger-version"),
+        )
+
+    async def _get_all_account_pages(
+        self,
+        account_address: AccountAddress,
+        kind: str,
+        ledger_version: Optional[int | str],
+        start: Optional[str] = None,
+    ) -> List[Dict[str, Any]]:
+        items, cursor, version = await self._get_account_page(
+            account_address, kind, ledger_version, None, start
+        )
+        # Read the remaining pages at the version of the first one.
+        ledger_version = ledger_version if ledger_version is not None else version
+        while cursor is not None:
+            page, cursor, _ = await self._get_account_page(
+                account_address, kind, ledger_version, None, cursor
+            )
+            items.extend(page)
+        return items
 
     async def account_module(
         self,
@@ -285,33 +384,42 @@ class RestClient:
         ledger_version: Optional[int] = None,
         limit: Optional[int] = None,
         start: Optional[str] = None,
-    ) -> dict:
+    ) -> List[Dict[str, Any]]:
         """
-        Retrieves all account modules' bytecode for a given account at a specific ledger version.
+        Retrieves account modules' bytecode for a given account at a specific ledger version. Pagination is followed
+        unless a limit is given, in which case a single page is returned.
 
         The Aptos nodes prune account state history, via a configurable time window. If the requested ledger version
         has been pruned, the server responds with a 410.
 
         :param account_address: Address of the account, with or without a '0x' prefix.
         :param ledger_version: Ledger version to get state of account. If not provided, it will be the latest version.
-        :param limit: Max number of account modules to retrieve. If not provided, defaults to default page size.
+        :param limit: Max number of account modules to retrieve. If not provided, all are retrieved.
         :param start: Cursor specifying where to start for pagination.
-        :return: All account modules' bytecode for a given account at a specific ledger version.
+        :return: Account modules' bytecode for a given account at a specific ledger version.
         """
-        response = await self._get(
-            endpoint=f"accounts/{account_address}/modules",
-            params={
-                "ledger_version": ledger_version,
-                "limit": limit,
-                "start": start,
-            },
-        )
-        if response.status_code == 404:
-            raise AccountNotFound(f"{account_address}", account_address)
-        if response.status_code >= 400:
-            raise ApiError(f"{response.text} - {account_address}", response.status_code)
+        if limit is None:
+            return await self._get_all_account_pages(
+                account_address, "modules", ledger_version, start
+            )
+        return (await self.account_modules_page(account_address, ledger_version, limit, start))[0]
 
-        return response.json()
+    async def account_modules_page(
+        self,
+        account_address: AccountAddress,
+        ledger_version: Optional[int] = None,
+        limit: Optional[int] = None,
+        start: Optional[str] = None,
+    ) -> Tuple[List[Dict[str, Any]], Optional[str]]:
+        """
+        Retrieves one page of account modules. See :meth:`account_resources_page` for the parameters.
+
+        :return: The modules, and the cursor of the next page or None on the last page.
+        """
+        items, cursor, _ = await self._get_account_page(
+            account_address, "modules", ledger_version, limit, start
+        )
+        return items, cursor
 
     #
     # Blocks
@@ -591,18 +699,60 @@ class RestClient:
         """
         Submit a BCS-serialized signed transaction to the blockchain.
 
+        The transaction is sent once. If the response is lost, it is looked up by its locally computed hash, so one
+        that was accepted is not reported as failed.
+
         :param signed_transaction: A BCS-serialized signed transaction.
         :returns: The hash of the submitted transaction.
+        :raises TransactionSubmissionError: If it is unknown whether the transaction was accepted.
+        :raises ApiError: If the node rejected the transaction.
         """
         headers = {"Content-Type": "application/x.aptos.signed_transaction+bcs"}
-        response = await self.client.post(
-            f"{self.base_url}/transactions",
-            headers=headers,
-            content=signed_transaction.bytes(),
-        )
-        if response.status_code >= 400:
-            raise ApiError(response.text, response.status_code)
-        return response.json()["hash"]
+        txn_hash = signed_transaction.hash()
+        cause: Optional[Exception] = None
+        try:
+            response = await self.client.post(
+                f"{self.base_url}/transactions",
+                headers=headers,
+                content=signed_transaction.bytes(),
+            )
+            if response.status_code < 400:
+                return response.json()["hash"]
+            if response.status_code != 408 and response.status_code < 500:
+                raise ApiError(response.text, response.status_code)
+            error = TransactionSubmissionError(response.text, response.status_code, txn_hash)
+        except _CONNECTION_NOT_MADE:
+            raise
+        except httpx.RequestError as exc:
+            cause = exc
+            error = _SubmissionTransportError(str(exc) or type(exc).__name__, 0, txn_hash)
+        except (ValueError, KeyError) as exc:
+            # A success status with a body that is not the expected JSON.
+            cause = exc
+            error = TransactionSubmissionError(f"unexpected response: {exc}", 0, txn_hash)
+
+        if await self._is_transaction_known(txn_hash):
+            return txn_hash
+        raise error from cause
+
+    async def _is_transaction_known(self, txn_hash: str) -> bool:
+        """Whether the node has the transaction, pending or committed."""
+        for lookup in range(3):
+            if lookup > 0:
+                # Another node behind the same endpoint may be slightly behind.
+                await asyncio.sleep(0.5)
+            try:
+                response = await self._get_transaction_once(txn_hash, 10.0)
+            except (httpx.RequestError, TimeoutError):
+                continue
+            if response.status_code == 200:
+                return True
+        return False
+
+    async def _get_transaction_once(self, txn_hash: str, timeout_secs: float) -> httpx.Response:
+        """Look a transaction up without retries, within ``timeout_secs`` overall."""
+        async with asyncio.timeout(timeout_secs):
+            return await self.client.get(f"{self.base_url}/transactions/by_hash/{txn_hash}")
 
     async def submit_and_wait_for_bcs_transaction(
         self, signed_transaction: SignedTransaction
@@ -623,23 +773,44 @@ class RestClient:
     async def wait_for_transaction(self, txn_hash: str) -> None:
         """
         Waits up to the duration specified in client_config for a transaction to move past pending
-        state.
+        state, then polls once more.
 
         :param txn_hash: The hash of the transaction to wait for.
-        :raises TransactionTimeout: If the transaction does not complete within the configured timeout.
+        :raises TransactionTimeout: If the transaction does not complete within the configured timeout. It can still
+        complete later, until it expires.
         :raises TransactionFailed: If the transaction completes but is not successful.
+        :raises ApiError: If the node rejects the lookup for a reason that retrying cannot fix.
         """
 
-        count = 0
-        while await self.transaction_pending(txn_hash):
-            if count >= self.client_config.transaction_wait_in_seconds:
-                raise TransactionTimeout(f"transaction {txn_hash} timed out")
-            await asyncio.sleep(1)
-            count += 1
+        deadline = time.monotonic() + self.client_config.transaction_wait_in_seconds
+        while True:
+            remaining = deadline - time.monotonic()
+            last_error: Optional[Exception] = None
+            try:
+                # Allow the last poll, made once the deadline has passed, one second.
+                response = await self._get_transaction_once(
+                    txn_hash, remaining if remaining > 0 else 1.0
+                )
+                if response.status_code < 400:
+                    result = response.json()
+                    if result["type"] != "pending_transaction":
+                        if not result.get("success"):
+                            raise TransactionFailed(f"{response.text} - {txn_hash}")
+                        return
+                else:
+                    last_error = ApiError(response.text, response.status_code)
+                    # 404: the node may not have seen the transaction yet.
+                    if response.status_code not in (404, 408, 429) and response.status_code < 500:
+                        raise last_error
+            except (httpx.RequestError, TimeoutError, ValueError, KeyError) as exc:
+                last_error = exc
 
-        response = await self._get(endpoint=f"transactions/by_hash/{txn_hash}")
-        if "success" not in response.json() or not response.json()["success"]:
-            raise TransactionFailed(f"{response.text} - {txn_hash}")
+            if remaining <= 0:
+                detail = f" (last error: {last_error!r})" if last_error is not None else ""
+                raise TransactionTimeout(
+                    f"transaction {txn_hash} timed out{detail}", txn_hash, last_error
+                ) from last_error
+            await asyncio.sleep(max(0.0, min(1.0, deadline - time.monotonic())))
 
     async def account_transaction_sequence_number_status(
         self, address: AccountAddress, sequence_number: int
@@ -1071,8 +1242,10 @@ class FaucetClient:
         coins into that account.
 
         Concurrent calls on the same client are serialized so a single faucet
-        minter does not race sequence numbers. Transient errors (429, 5xx,
-        SEQUENCE_NUMBER_TOO_OLD/NEW) are retried.
+        minter does not race sequence numbers. Only requests that certainly had no
+        effect are retried: a connection that could not be made, a 429, or a rejection such as
+        SEQUENCE_NUMBER_TOO_OLD/NEW. Any other failure is raised at once, because the
+        faucet may have minted already and a retry could mint twice.
 
         Note: only devnet has a publicly accessible faucet. For testnet, you must
         initialize this client with an auth_token.
@@ -1094,7 +1267,7 @@ class FaucetClient:
                 )
             except httpx.RequestError as exc:
                 last_error = ApiError(str(exc), 0)
-                if attempt < retries:
+                if isinstance(exc, _CONNECTION_NOT_MADE) and attempt < retries:
                     await asyncio.sleep(0.25 * (2**attempt))
                     continue
                 raise last_error from exc
@@ -1159,8 +1332,42 @@ class ResourceNotFound(Exception):
         self.resource = resource
 
 
+class TransactionSubmissionError(ApiError):
+    """It is unknown whether the node accepted a submitted transaction.
+
+    The response was lost or was a server error, and the transaction could not be found by hash.
+    It may still commit until it expires, so check ``txn_hash`` before building a replacement.
+    """
+
+    txn_hash: str
+
+    def __init__(self, message: str, status_code: int, txn_hash: str):
+        super().__init__(
+            f"the outcome of submitting {txn_hash} is unknown, and it may still commit: {message}",
+            status_code,
+        )
+        self.txn_hash = txn_hash
+
+
+class _SubmissionTransportError(TransactionSubmissionError, httpx.RequestError):
+    """A TransactionSubmissionError that ``except httpx.RequestError`` handlers still catch."""
+
+
 class TransactionTimeout(Exception):
-    """The transaction exceeded the configured wait timeout"""
+    """The transaction exceeded the configured wait timeout.
+
+    ``last_error`` is the error of the last poll, or None if that poll got a response.
+    """
+
+    def __init__(
+        self,
+        message: str,
+        txn_hash: Optional[str] = None,
+        last_error: Optional[Exception] = None,
+    ):
+        super().__init__(message)
+        self.txn_hash = txn_hash
+        self.last_error = last_error
 
 
 class TransactionFailed(Exception):

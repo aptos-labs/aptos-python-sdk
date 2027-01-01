@@ -19,6 +19,7 @@ import asyncio
 import json
 import os
 import tempfile
+import time
 import unittest
 from typing import Callable, List, cast
 from unittest import mock
@@ -50,6 +51,7 @@ from .async_client import (
     ResourceNotFound,
     RestClient,
     TransactionFailed,
+    TransactionSubmissionError,
     TransactionTimeout,
 )
 from .authenticator import (
@@ -336,6 +338,52 @@ class IndexerClientTests(unittest.TestCase):
         with self.assertRaises(IndexerError) as ctx:
             _run(client.query("{x}", {}))
         self.assertIn("rate limit", str(ctx.exception))
+
+    def _query(self, responses):
+        """Run one query per response over a mocked transport; return the last result."""
+        created = []
+        http_client = httpx.AsyncClient
+
+        def handler(req: httpx.Request) -> httpx.Response:
+            self.assertEqual(req.headers["Authorization"], "Bearer secret")
+            response = responses.pop(0)
+            if isinstance(response, Exception):
+                raise response
+            return response
+
+        def build(**kwargs):
+            created.append(http_client(transport=httpx.MockTransport(handler), **kwargs))
+            return created[-1]
+
+        async def run():
+            client = IndexerClient("http://mock.invalid/graphql", bearer_token="secret")
+            try:
+                while responses:
+                    result = await client.query("{x}", {"a": 1})
+                return result
+            finally:
+                await client.close()
+
+        with mock.patch("aptos_sdk.async_client.httpx.AsyncClient", side_effect=build):
+            try:
+                return _run(run())
+            finally:
+                self.assertEqual(len(created), 1)
+                self.assertTrue(created[0].is_closed)
+
+    def test_queries_share_one_http_client(self):
+        ok = {"data": {"x": 1}}
+        self.assertEqual(self._query([httpx.Response(200, json=ok) for _ in range(3)]), ok)
+
+    def test_failed_responses_raise_indexer_error(self):
+        for response in (
+            httpx.Response(429, text="<html>slow down</html>"),
+            httpx.Response(200, text="<html>"),
+            httpx.Response(500, json={"message": "broken"}),
+            httpx.ReadTimeout("no response"),
+        ):
+            with self.assertRaises(IndexerError):
+                self._query([response])
 
     def test_query_does_not_swallow_programmer_errors(self):
         """Bugs in the caller (e.g. TypeError) must propagate, not become IndexerError."""
@@ -643,6 +691,186 @@ class RestClientTests(unittest.TestCase):
         _run(client.close())
 
 
+class WaitForTransactionTests(unittest.TestCase):
+    """The outcome comes from one polling loop that never outlives its deadline."""
+
+    def _wait(self, handler, wait_secs=2):
+        client = _build_rest_client(handler, http_retries=3)
+        client.client_config.transaction_wait_in_seconds = wait_secs
+
+        async def wait():
+            sleep = asyncio.sleep
+            with mock.patch("aptos_sdk.async_client.asyncio.sleep", new=lambda _: sleep(0)):
+                await client.wait_for_transaction("0xabc")
+
+        try:
+            _run(wait())
+        finally:
+            _run(client.close())
+
+    def test_outcome_is_taken_from_the_poll_that_ended_the_wait(self):
+        """A failing extra lookup used to report a committed transaction as failed."""
+        calls = 0
+
+        def handler(req: httpx.Request) -> httpx.Response:
+            nonlocal calls
+            calls += 1
+            if calls == 1:
+                return httpx.Response(200, json={"type": "user_transaction", "success": True})
+            return httpx.Response(429, json={"message": "rate limited"})
+
+        self._wait(handler)
+        self.assertEqual(calls, 1)
+
+    def test_transient_failures_are_polled_again(self):
+        def fail(req: httpx.Request) -> httpx.Response:
+            raise httpx.ReadError("reset")
+
+        for first in (fail, *(lambda r, s=s: httpx.Response(s) for s in (404, 408, 429, 503))):
+            responses = [
+                first,
+                lambda r: httpx.Response(200, json={"type": "user_transaction", "success": True}),
+            ]
+            self._wait(lambda req: responses.pop(0)(req))
+            self.assertEqual(responses, [])
+
+    def test_other_client_errors_surface_at_once(self):
+        with self.assertRaises(ApiError) as ctx:
+            self._wait(lambda req: httpx.Response(400, text="bad hash"))
+        self.assertEqual(ctx.exception.status_code, 400)
+
+    def test_timeout_reports_the_hash_and_last_error(self):
+        with self.assertRaises(TransactionTimeout) as ctx:
+            self._wait(lambda req: httpx.Response(503, text="overloaded"), wait_secs=0)
+        self.assertEqual(ctx.exception.txn_hash, "0xabc")
+        self.assertEqual(ctx.exception.last_error.status_code, 503)
+        self.assertIn("overloaded", str(ctx.exception))
+
+    def test_deadline_bounds_a_hanging_request(self):
+        async def hang(req: httpx.Request) -> httpx.Response:
+            await asyncio.sleep(60)
+            raise AssertionError
+
+        client = _build_rest_client(hang)  # type: ignore[arg-type]
+        client.client_config.transaction_wait_in_seconds = 1
+        started = time.monotonic()
+        with self.assertRaises(TransactionTimeout):
+            _run(client.wait_for_transaction("0xabc"))
+        self.assertLess(time.monotonic() - started, 5)
+        _run(client.close())
+
+
+class AmbiguousSubmitTests(unittest.TestCase):
+    """A submission whose response was lost is resolved by looking up the local hash."""
+
+    def setUp(self) -> None:
+        sk = ed25519.PrivateKey.random()
+        sender = AccountAddress.from_key(sk.public_key())
+        payload = TransactionPayload(EntryFunction.natural("0x1::a", "b", [], []))
+        raw = RawTransaction(sender, 0, payload, 1000, 1, 2_000_000_000, 4)
+        self.signed = SignedTransaction(raw, raw.sign(sk))
+        self.posts = 0
+
+    def _submit(self, submit, lookups):
+        """Submit once, answering each lookup with the next status."""
+        statuses = list(lookups)
+
+        def handler(req: httpx.Request) -> httpx.Response:
+            if req.method == "POST":
+                self.posts += 1
+                return submit(req)
+            self.assertTrue(req.url.path.endswith(f"/transactions/by_hash/{self.signed.hash()}"))
+            return httpx.Response(statuses.pop(0), json={"type": "pending_transaction"})
+
+        client = _build_rest_client(handler, http_retries=3)
+        try:
+            with mock.patch("aptos_sdk.async_client.asyncio.sleep", new=mock.AsyncMock()):
+                return _run(client.submit_bcs_transaction(self.signed))
+        finally:
+            _run(client.close())
+            self.assertEqual(self.posts, 1)
+            self.assertEqual(statuses, [])
+
+    @staticmethod
+    def _disconnect(req: httpx.Request) -> httpx.Response:
+        raise httpx.ReadTimeout("no response")
+
+    def test_accepted_transaction_is_found(self):
+        for submit in (self._disconnect, lambda req: httpx.Response(503)):
+            self.posts = 0
+            self.assertEqual(self._submit(submit, [404, 200]), self.signed.hash())
+
+    def test_unknown_outcome_carries_the_hash(self):
+        with self.assertRaises(TransactionSubmissionError) as ctx:
+            self._submit(lambda req: httpx.Response(503, text="down"), [404, 503, 404])
+        self.assertEqual(ctx.exception.txn_hash, self.signed.hash())
+        self.assertEqual(ctx.exception.status_code, 503)
+        self.assertIsInstance(ctx.exception, ApiError)
+
+    def test_unknown_outcome_after_a_transport_error(self):
+        with self.assertRaises(TransactionSubmissionError) as ctx:
+            self._submit(self._disconnect, [404, 404, 404])
+        self.assertEqual(ctx.exception.txn_hash, self.signed.hash())
+        # Handlers written for the error that used to be raised still work.
+        self.assertIsInstance(ctx.exception, httpx.RequestError)
+
+    def test_definite_failures_are_raised_unchanged(self):
+        def refuse(req: httpx.Request) -> httpx.Response:
+            raise httpx.ConnectError("refused")
+
+        with self.assertRaises(httpx.ConnectError):
+            self._submit(refuse, [])
+        self.posts = 0
+        with self.assertRaises(ApiError) as ctx:
+            self._submit(lambda req: httpx.Response(400, text="INVALID_SIGNATURE"), [])
+        self.assertIs(type(ctx.exception), ApiError)
+
+
+class AccountPaginationTests(unittest.TestCase):
+    def _client(self, requests):
+        pages = {None: ([1], "0xaa"), "0xaa": ([2], "0xbb"), "0xbb": ([3], None)}
+
+        def handler(req: httpx.Request) -> httpx.Response:
+            requests.append(dict(req.url.params))
+            items, cursor = pages[req.url.params.get("start")]
+            headers = {"X-Aptos-Ledger-Version": "77"}
+            if cursor is not None:
+                headers["X-Aptos-Cursor"] = cursor
+            return httpx.Response(200, json=items, headers=headers)
+
+        return _build_rest_client(handler)
+
+    def test_all_pages_are_read_at_one_version(self):
+        address = AccountAddress.from_str_relaxed(SAMPLE_ADDR)
+        for method in ("account_resources", "account_modules"):
+            requests: List[dict] = []
+            client = self._client(requests)
+            self.assertEqual(_run(getattr(client, method)(address)), [1, 2, 3])
+            self.assertEqual(
+                requests,
+                [
+                    {},
+                    {"ledger_version": "77", "start": "0xaa"},
+                    {"ledger_version": "77", "start": "0xbb"},
+                ],
+            )
+            _run(client.close())
+
+    def test_single_page(self):
+        address = AccountAddress.from_str_relaxed(SAMPLE_ADDR)
+        for method in ("account_resources_page", "account_modules_page"):
+            client = self._client([])
+            page = _run(getattr(client, method)(address, limit=1, start="0xaa"))
+            self.assertEqual(page, ([2], "0xbb"))
+            _run(client.close())
+
+    def test_modules_with_a_limit_returns_one_page(self):
+        client = self._client([])
+        address = AccountAddress.from_str_relaxed(SAMPLE_ADDR)
+        self.assertEqual(_run(client.account_modules(address, limit=1)), [1])
+        _run(client.close())
+
+
 class FaucetClientTests(unittest.TestCase):
     def _client(self, handler):
         rest = _build_rest_client(handler, base_url="http://node.invalid/v1")
@@ -711,6 +939,51 @@ class FaucetClientTests(unittest.TestCase):
         self.assertEqual(h, "0xabc")
         self.assertEqual(calls["fund"], 2)
         _run(c.close())
+
+    def _fund(self, first):
+        """Fund with a faucet whose first request fails; return the number of requests."""
+        calls = 0
+
+        def handler(req: httpx.Request) -> httpx.Response:
+            nonlocal calls
+            calls += 1
+            if calls == 1:
+                return first(req)
+            return httpx.Response(200, json={"txn_hashes": ["0xabc"]})
+
+        rest = _build_rest_client(handler, http_retries=3)
+        c = FaucetClient("http://faucet.invalid", rest)
+        address = AccountAddress.from_str_relaxed(SAMPLE_ADDR)
+        try:
+            with mock.patch("aptos_sdk.async_client.asyncio.sleep", new=mock.AsyncMock()):
+                _run(c.fund_account(address, 100, wait_for_transaction=False))
+        except ApiError:
+            self.assertEqual(calls, 1)
+        finally:
+            _run(c.close())
+        return calls
+
+    def test_fund_account_does_not_retry_when_it_may_have_minted(self):
+        def lose_response(req: httpx.Request) -> httpx.Response:
+            raise httpx.ReadTimeout("no response")
+
+        for first in (
+            lose_response,
+            lambda req: httpx.Response(500, text="error"),
+            lambda req: httpx.Response(503),
+        ):
+            self.assertEqual(self._fund(first), 1)
+
+    def test_fund_account_retries_when_nothing_was_minted(self):
+        def refuse(req: httpx.Request) -> httpx.Response:
+            raise httpx.ConnectError("refused")
+
+        for first in (
+            refuse,
+            lambda req: httpx.Response(429),
+            lambda req: httpx.Response(500, text="SEQUENCE_NUMBER_TOO_OLD"),
+        ):
+            self.assertEqual(self._fund(first), 2)
 
 
 class PackagePublisherTests(unittest.TestCase):
