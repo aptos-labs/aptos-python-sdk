@@ -41,6 +41,8 @@ class AptosConfig:
     transaction_wait_secs: int = 20
     max_retries: int = 3
     api_key: str | None = None
+    # Limit for one HTTP request, in seconds. Each retry gets its own.
+    http_timeout_secs: float = 60.0
 
     @property
     def node_url(self) -> str:

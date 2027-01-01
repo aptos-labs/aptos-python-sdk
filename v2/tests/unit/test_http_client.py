@@ -130,6 +130,28 @@ class TestRetryLogic:
             assert result == {"recovered": True}
 
 
+class TestFailures:
+    async def test_timeout_is_an_api_error(self, client):
+        with aioresponses() as m:
+            m.get(f"{NODE}/slow", exception=TimeoutError())
+            with pytest.raises(ApiError) as exc_info:
+                await client.get(f"{NODE}/slow", max_retries=0)
+            assert exc_info.value.status_code == 0
+
+    async def test_body_that_is_not_json_is_an_api_error(self, client):
+        with aioresponses() as m:
+            m.get(f"{NODE}/html", body="<html>", content_type="application/json")
+            with pytest.raises(ApiError):
+                await client.get(f"{NODE}/html", max_retries=0)
+
+    async def test_http_timeout_is_configurable(self):
+        c = HttpClient(AptosConfig(http_timeout_secs=3.5))
+        try:
+            assert c._ensure_session().timeout.total == 3.5
+        finally:
+            await c.close()
+
+
 class TestApiKey:
     async def test_bearer_token_in_headers(self):
         config = AptosConfig(api_key="my-secret-key")
