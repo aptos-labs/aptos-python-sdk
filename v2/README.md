@@ -97,7 +97,8 @@ config = AptosConfig(
     gas_unit_price=100,           # Gas price in octas
     expiration_ttl=600,           # Transaction expiration (seconds from now)
     transaction_wait_secs=20,     # Timeout for wait_for_transaction
-    max_retries=3,                # HTTP retry count (retries on 429 and 5xx)
+    max_retries=3,                # HTTP retry count (transport errors, 408, 429 and 5xx)
+    http_timeout_secs=60.0,       # limit for one HTTP request
     api_key=None,                 # Bearer token for authenticated endpoints
 )
 ```

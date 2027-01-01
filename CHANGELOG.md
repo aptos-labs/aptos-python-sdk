@@ -4,6 +4,47 @@ All notable changes to the Aptos Python SDK will be captured in this file. This 
 
 ## Unreleased
 
+### Breaking changes
+
+- **[Breaking Change — v2 only]**: Secp256k1 keys derived from a mnemonic, and so their account addresses, change. They were taken from the SLIP-0010 Ed25519 tree; they now use BIP-32 secp256k1, with the default path `m/44'/637'/0'/0/0`, matching the TypeScript SDK. Use the deprecated `derive_secp256k1_private_key_legacy` to move funds out of old accounts (see `MIGRATION.md`). Ed25519 keys do not change.
+- **[Breaking Change — v2 only]**: Derivation paths are honoured exactly as written. Ed25519 paths must be fully hardened, and indexes must be below 2^31 without leading zeroes; such paths were silently altered before. Non-zero change indexes are now accepted.
+- **[Breaking Change]**: Type tag strings are parsed strictly in v1 and v2: unbalanced brackets, trailing text and invalid identifiers raise `InvalidTypeTagError`.
+- **[Breaking Change — v1 only]**: `str()` of a primitive `TypeTag` is its Move name (`u64`) rather than its placeholder value, primitive tags compare equal whatever their placeholder, and unknown variants raise `InvalidTypeTagError` instead of `NotImplementedError`.
+- **[Breaking Change — v1 only]**: `ed25519.MultiSignature` rejects duplicate and negative indices, and `from_key_map` rejects fewer signatures than the threshold.
+- **[Breaking Change — v1 only]**: `TransactionWorker.next_processed_transaction` also reports errors from the transaction generator and from acquiring a sequence number, whose sequence number is `None`. Outcomes arrive in order of completion.
+
+### Added
+
+- Signed integer type tags `i8` to `i256` (variants 12 to 17) in v1 and v2, and `signer`, `vector` and `TypeTag.from_str` in v1.
+- `TransactionSubmissionError` (an `ApiError` with `txn_hash`) in v1 and v2, raised when it is unknown whether a transaction was accepted. The timeout errors now carry `txn_hash` and `last_error`.
+- Single-page accessors: v1 `RestClient.account_resources_page` and `account_modules_page`, v2 `get_resources_page` and `get_modules_page`.
+- v2 `AptosConfig.http_timeout_secs`, 60 seconds by default as in v1 (it was aiohttp's 5 minutes).
+- v1 `IndexerClient.close`, `AccountSequenceNumber.release_sequence_number` and `AccountSequenceNumberConfig.transaction_expiration_time`.
+- v1 `PackagePublisher.derive_object_address` takes the number of publishing transactions, which large packages need.
+
+### Changed
+
+- Submitting a transaction whose response is lost (transport error, 408 or 5xx) looks it up by its locally computed hash, and succeeds if the node has it. v1 still never resends; v2 resends the same bytes as before.
+- Waiting for a transaction uses a monotonic deadline that also bounds each request. 404, 408, 429, 5xx and transport errors are polled again until then; other errors are raised at once.
+- Faucet requests are only retried if they certainly had no effect (connection not made, 429, or in v1 an explicit sequence number rejection), since a retry could mint twice.
+- v2 timeouts and success responses that are not JSON raise `ApiError` with status 0, and 408 is retried.
+- v1 `account_resources` and `account_modules`, and v2 `get_resources` and `get_modules`, return every page, read at one ledger version. They returned only the first. `account_modules` with a `limit` still returns one page.
+- v1 `PackagePublisher` uses the framework's `large_packages` module by default, found on the current network, instead of `MODULE_ADDRESS`.
+- v1 `IndexerClient` reuses connections and times out after 60 seconds.
+
+### Fixed
+
+- v1 `TypeTag` wrote a payload after the discriminant of a primitive, which corrupted any transaction with a primitive type argument.
+- v1 chunked publishing ignored the publish mode, so large object deployments and upgrades were published to the account. Unsupported modes, and modules compiled for the wrong object address, now fail before anything is submitted.
+- v1 `wait_for_transaction` could report a committed transaction as failed if an extra lookup failed.
+- v1 `AccountSequenceNumber` started at zero after a failed first fetch, and polled forever for a transaction that never committed. Once everything in flight has expired, it now restarts from the chain state.
+- v1 `TransactionWorker` stopped silently on the first error, and one slow submission held back the rest.
+- v1 `ed25519.MultiSignature` encoded signatures in the order given, which fails verification if that is not the key order. Decoding checks the bitmap, and `MultiPublicKey` checks its length.
+- v2 `view_bcs` sent its arguments in a form that nodes reject, and bypassed retries and `ApiError`.
+- Multi-agent and fee-payer authenticators with different numbers of secondary addresses and authenticators are rejected rather than truncated, in v1 and v2.
+- v1 `IndexerClient.query` wraps every transport, status and decoding failure in `IndexerError`.
+- v1 `AptosCLIWrapper`: output readers stop at end of file, the node gets its temporary directory, an exited node is detected, the health check queries the faucet, and `wait_until_operational` returns `False` on timeout.
+
 ## 0.13.2 (2026-12-11)
 
 ### Added

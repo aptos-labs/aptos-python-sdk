@@ -56,7 +56,8 @@ async def main():
         print(f"  [{i}] {path} → {acct.address}")
 
     # ── Secp256k1 mnemonic derivation ───────────────────────────────────
-    # Pass secp256k1=True to derive a Secp256k1 key instead of Ed25519
+    # Pass secp256k1=True to derive a Secp256k1 key instead of Ed25519. The default path is then
+    # m/44'/637'/0'/0/0: BIP-32 does not harden the last two segments.
     secp_account = Account.from_mnemonic(phrase, secp256k1=True)
     print(f"\nSecp256k1 account from same mnemonic:")
     print(f"  Address: {secp_account.address}")
