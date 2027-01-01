@@ -171,6 +171,23 @@ class TestMultiAgentAuthenticator:
         assert not auth.verify(b"data")
 
 
+class TestSecondarySignerCounts:
+    @pytest.mark.parametrize("cls", [MultiAgentAuthenticator, FeePayerAuthenticator])
+    @pytest.mark.parametrize(("n_addresses", "n_authenticators"), [(2, 1), (1, 2), (0, 1)])
+    def test_mismatch_is_rejected(self, cls, n_addresses, n_authenticators):
+        address = AccountAddress.from_str("0x2")
+        auth = AccountAuthenticator(_make_ed25519_auth())
+        ser = Serializer()
+        auth.serialize(ser)
+        ser.sequence([address] * n_addresses, Serializer.struct)
+        ser.sequence([auth] * n_authenticators, Serializer.struct)
+        if cls is FeePayerAuthenticator:
+            address.serialize(ser)
+            auth.serialize(ser)
+        with pytest.raises(BcsDeserializationError, match="secondary signer"):
+            cls.deserialize(Deserializer(ser.output()))
+
+
 class TestFeePayerAuthenticator:
     def test_serialize_round_trip(self):
         sender = AccountAuthenticator(_make_ed25519_auth())
