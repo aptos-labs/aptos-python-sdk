@@ -2,7 +2,6 @@
 # SPDX-License-Identifier: Apache-2.0
 
 import asyncio
-import logging
 import typing
 import unittest
 import unittest.mock
@@ -25,8 +24,9 @@ class TransactionWorker:
     """
     The TransactionWorker provides a simple framework for receiving payloads to be processed. It
     acquires new sequence numbers and calls into the callback to produce a signed transaction, and
-    then submits the transaction. In another task, it waits for resolution of the submission
-    process or get pre-execution validation error.
+    then submits the transaction. Every outcome is reported by next_processed_transaction: the hash,
+    or the error from acquiring a sequence number, from the callback, or from submitting. The worker
+    keeps running after an error.
 
     Note: This is not a particularly robust solution, as it lacks any framework to handle failed
     transactions with functionality like retries or checking whether the framework is online.
@@ -39,10 +39,9 @@ class TransactionWorker:
     _transaction_generator: typing.Callable[[Account, int], typing.Awaitable[SignedTransaction]]
     _started: bool
     _stopped: bool
-    _outstanding_transactions: asyncio.Queue
-    _outstanding_transactions_task: typing.Optional[asyncio.Task]
+    _submit_transactions_task: typing.Optional[asyncio.Task]
+    _in_flight: typing.Set[asyncio.Task]
     _processed_transactions: asyncio.Queue
-    _process_transactions_task: typing.Optional[asyncio.Task]
 
     def __init__(
         self,
@@ -60,61 +59,48 @@ class TransactionWorker:
 
         self._started = False
         self._stopped = False
-        self._outstanding_transactions = asyncio.Queue()
+        self._submit_transactions_task = None
+        self._in_flight = set()
         self._processed_transactions = asyncio.Queue()
 
     def address(self) -> AccountAddress:
         return self._account.address()
 
     async def _submit_transactions(self):
-        try:
-            while True:
+        failures = 0
+        while True:
+            sequence_number = None
+            try:
                 sequence_number = await self._account_sequence_number.next_sequence_number()
                 transaction = await self._transaction_generator(self._account, sequence_number)
-                txn_hash_awaitable = self._rest_client.submit_bcs_transaction(transaction)
-                await self._outstanding_transactions.put((txn_hash_awaitable, sequence_number))
-        except asyncio.CancelledError:
-            return
-        except Exception as e:
-            # This is insufficient, if we hit this we either need to bail or resolve the potential errors
-            logging.error(e, exc_info=True)
+            except Exception as e:
+                if sequence_number is not None:
+                    await self._account_sequence_number.release_sequence_number(sequence_number)
+                await self._processed_transactions.put((sequence_number, None, e))
+                # Do not spin if the error persists, e.g. while the node is unreachable.
+                await asyncio.sleep(min(0.1 * 2 ** min(failures, 5), 2.0))
+                failures += 1
+                continue
+            failures = 0
+            task = asyncio.create_task(self._submit_transaction(transaction, sequence_number))
+            self._in_flight.add(task)
+            task.add_done_callback(self._in_flight.discard)
 
-    async def _process_transactions(self):
+    async def _submit_transaction(self, transaction: SignedTransaction, sequence_number: int):
         try:
-            while True:
-                # Always start waiting for one, that way we can acquire a batch in the loop below.
-                (
-                    txn_hash_awaitable,
-                    sequence_number,
-                ) = await self._outstanding_transactions.get()
-                awaitables = [txn_hash_awaitable]
-                sequence_numbers = [sequence_number]
-
-                # Now acquire our batch.
-                while not self._outstanding_transactions.empty():
-                    (
-                        txn_hash_awaitable,
-                        sequence_number,
-                    ) = await self._outstanding_transactions.get()
-                    awaitables.append(txn_hash_awaitable)
-                    sequence_numbers.append(sequence_number)
-
-                outputs = await asyncio.gather(*awaitables, return_exceptions=True)
-
-                for output, sequence_number in zip(outputs, sequence_numbers):
-                    if isinstance(output, BaseException):
-                        await self._processed_transactions.put((sequence_number, None, output))
-                    else:
-                        await self._processed_transactions.put((sequence_number, output, None))
-        except asyncio.CancelledError:
-            return
+            txn_hash = await self._rest_client.submit_bcs_transaction(transaction)
         except Exception as e:
-            # This is insufficient, if we hit this we either need to bail or resolve the potential errors
-            logging.error(e, exc_info=True)
+            await self._processed_transactions.put((sequence_number, None, e))
+        else:
+            await self._processed_transactions.put((sequence_number, txn_hash, None))
 
     async def next_processed_transaction(
         self,
-    ) -> typing.Tuple[int, typing.Optional[str], typing.Optional[Exception]]:
+    ) -> typing.Tuple[typing.Optional[int], typing.Optional[str], typing.Optional[Exception]]:
+        """
+        Wait for the next outcome, in order of completion: the sequence number, and the hash or the
+        error. The sequence number is None if the error occurred while acquiring one.
+        """
         return await self._processed_transactions.get()
 
     def stop(self):
@@ -125,8 +111,10 @@ class TransactionWorker:
             raise TransactionWorkerError("Already stopped")
         self._stopped = True
 
-        self._submit_transactions_task.cancel()
-        self._process_transactions_task.cancel()
+        if self._submit_transactions_task is not None:
+            self._submit_transactions_task.cancel()
+        for task in self._in_flight:
+            task.cancel()
 
     def start(self):
         """Begin the tasks for managing transactions"""
@@ -135,7 +123,6 @@ class TransactionWorker:
         self._started = True
 
         self._submit_transactions_task = asyncio.create_task(self._submit_transactions())
-        self._process_transactions_task = asyncio.create_task(self._process_transactions())
 
 
 class TransactionQueue:
@@ -212,3 +199,86 @@ class Test(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(processed_txn[2], exception)
 
         txn_worker.stop()
+
+    async def _worker(self, generator, submit, sequence_number=None):
+        """Start a worker for an account at sequence number 0 with the given behaviour."""
+        for name, replacement in (
+            ("account_sequence_number", sequence_number or unittest.mock.AsyncMock(return_value=0)),
+            ("submit_bcs_transaction", submit),
+        ):
+            patcher = unittest.mock.patch.object(RestClient, name, replacement)
+            patcher.start()
+            self.addCleanup(patcher.stop)
+        worker = TransactionWorker(
+            Account.generate(), RestClient("http://localhost:65535"), generator
+        )
+        worker.start()
+        self.addCleanup(worker.stop)
+        return worker
+
+    async def _next(self, worker):
+        return await asyncio.wait_for(worker.next_processed_transaction(), 5)
+
+    async def test_generator_error_is_reported_and_number_reused(self):
+        calls = 0
+
+        async def generator(_account, sequence_number):
+            nonlocal calls
+            calls += 1
+            if calls == 1:
+                raise ValueError("bad payload")
+            if calls > 2:
+                await asyncio.sleep(60)
+            return sequence_number
+
+        async def submit(_client, transaction):
+            return f"0x{transaction}"
+
+        worker = await self._worker(generator, submit)
+        number, txn_hash, error = await self._next(worker)
+        self.assertEqual((number, txn_hash), (0, None))
+        self.assertIsInstance(error, ValueError)
+        self.assertEqual(await self._next(worker), (0, "0x0", None))
+
+    async def test_sequence_number_error_is_reported(self):
+        async def generator(_account, sequence_number):
+            if sequence_number > 0:
+                await asyncio.sleep(60)
+            return sequence_number
+
+        worker = await self._worker(
+            generator,
+            unittest.mock.AsyncMock(return_value="0xff"),
+            unittest.mock.AsyncMock(side_effect=[RuntimeError("offline"), 0]),
+        )
+        number, txn_hash, error = await self._next(worker)
+        self.assertEqual((number, txn_hash), (None, None))
+        self.assertIsInstance(error, RuntimeError)
+        self.assertEqual(await self._next(worker), (0, "0xff", None))
+
+    async def test_slow_submit_does_not_block_others(self):
+        async def generator(_account, sequence_number):
+            if sequence_number > 1:
+                await asyncio.sleep(60)
+            await asyncio.sleep(0.01)
+            return sequence_number
+
+        cancelled = []
+
+        async def submit(_client, transaction):
+            if transaction == 0:
+                try:
+                    await asyncio.sleep(60)
+                except asyncio.CancelledError:
+                    cancelled.append(transaction)
+                    raise
+            return "0xff"
+
+        worker = await self._worker(generator, submit)
+        self.assertEqual(await self._next(worker), (1, "0xff", None))
+
+        # Stopping cancels the submission that is still in flight.
+        worker.stop()
+        await asyncio.sleep(0.01)
+        self.assertEqual(cancelled, [0])
+        worker._stopped = False  # Let the cleanup stop it again.

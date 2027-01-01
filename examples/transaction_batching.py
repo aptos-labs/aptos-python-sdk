@@ -157,12 +157,14 @@ class Worker:
             while num_txns != 0:
                 if num_txns % 100 == 0:
                     logging.info(f"{self._txn_worker.address()} remaining transactions {num_txns}")
-                num_txns -= 1
                 (
                     sequence_number,
                     txn_hash,
                     exception,
                 ) = await self._txn_worker.next_processed_transaction()
+                if sequence_number is not None:
+                    # Without a sequence number, no transaction was taken from the generator.
+                    num_txns -= 1
                 if exception:
                     logging.error(
                         f"Account {self._txn_worker.address()}, transaction {sequence_number} submission failed.",
