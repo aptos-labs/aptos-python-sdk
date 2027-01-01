@@ -93,3 +93,27 @@ class TestAccountApi:
             result = await api.get_modules(ADDR)
             assert isinstance(result, list)
             assert len(result) == 1
+
+    @pytest.mark.parametrize("kind", ["resources", "modules"])
+    async def test_all_pages_are_read_at_one_version(self, api, kind):
+        url = f"{NODE}/accounts/{ADDR}/{kind}"
+        headers = {"X-Aptos-Ledger-Version": "77"}
+        with aioresponses() as m:
+            m.get(url, payload=[{"n": 1}], headers={**headers, "X-Aptos-Cursor": "0xaa"})
+            m.get(
+                f"{url}?start=0xaa&ledger_version=77",
+                payload=[{"n": 2}],
+                headers={**headers, "X-Aptos-Cursor": "0xbb"},
+            )
+            m.get(f"{url}?start=0xbb&ledger_version=77", payload=[{"n": 3}], headers=headers)
+            assert await getattr(api, f"get_{kind}")(ADDR) == [{"n": 1}, {"n": 2}, {"n": 3}]
+
+    @pytest.mark.parametrize("kind", ["resources", "modules"])
+    async def test_single_page(self, api, kind):
+        url = f"{NODE}/accounts/{ADDR}/{kind}?limit=1&start=0xaa&ledger_version=77"
+        with aioresponses() as m:
+            m.get(url, payload=[{"n": 2}], headers={"X-Aptos-Cursor": "0xbb"})
+            page = await getattr(api, f"get_{kind}_page")(
+                ADDR, limit=1, cursor="0xaa", ledger_version=77
+            )
+            assert page == ([{"n": 2}], "0xbb")
