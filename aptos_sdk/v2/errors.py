@@ -39,12 +39,36 @@ class TransactionError(AptosError):
     """Base exception for transaction-related errors."""
 
 
-class TransactionTimeoutError(TransactionError):
-    """Raised when waiting for a transaction exceeds the timeout."""
+class TransactionSubmissionError(TransactionError, ApiError):
+    """Raised when it is unknown whether the node accepted a submitted transaction.
 
-    def __init__(self, txn_hash: str) -> None:
+    The response was lost (transport error, timeout, or 5xx) and the transaction could not be
+    found by hash. It may still commit until it expires, so check ``txn_hash`` before building
+    a replacement.
+    """
+
+    def __init__(self, txn_hash: str, last_error: ApiError) -> None:
         self.txn_hash = txn_hash
-        super().__init__(f"Transaction {txn_hash} timed out")
+        self.last_error = last_error
+        super().__init__(
+            f"the outcome of submitting {txn_hash} is unknown, and it may still commit: "
+            f"{last_error}",
+            last_error.status_code,
+        )
+
+
+class TransactionTimeoutError(TransactionError):
+    """Raised when waiting for a transaction exceeds the timeout.
+
+    The transaction has not necessarily failed: it can still commit until it expires.
+    ``last_error`` is the error of the last poll, or ``None`` if that poll got a response.
+    """
+
+    def __init__(self, txn_hash: str, last_error: Exception | None = None) -> None:
+        self.txn_hash = txn_hash
+        self.last_error = last_error
+        detail = f" (last error: {last_error})" if last_error is not None else ""
+        super().__init__(f"Transaction {txn_hash} timed out{detail}")
 
 
 class TransactionFailedError(TransactionError):

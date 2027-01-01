@@ -8,6 +8,7 @@ from ..crypto.keys import PrivateKey, PublicKey, Signature
 from ..crypto.ml_dsa_44 import MlDsa44PrivateKey
 from ..crypto.mnemonic import (
     DEFAULT_DERIVATION_PATH,
+    DEFAULT_SECP256K1_DERIVATION_PATH,
     derive_ed25519_private_key,
     derive_ml_dsa_44_private_key,
     derive_secp256k1_private_key,
@@ -80,17 +81,23 @@ class Account:
     def from_mnemonic(
         cls,
         phrase: str,
-        path: str = DEFAULT_DERIVATION_PATH,
+        path: str | None = None,
         *,
         secp256k1: bool = False,
         slh_dsa_sha2_128s: bool = False,
         ml_dsa_44: bool = False,
     ) -> Account:
-        """Derive an account from a BIP-39 mnemonic phrase."""
+        """Derive an account from a BIP-39 mnemonic phrase.
+
+        ``path`` defaults to ``m/44'/637'/0'/0/0`` for secp256k1 and to
+        ``m/44'/637'/0'/0'/0'`` for every other scheme.
+        """
         if sum((secp256k1, slh_dsa_sha2_128s, ml_dsa_44)) > 1:
             raise ValueError(
                 "Only one of secp256k1 / slh_dsa_sha2_128s / ml_dsa_44 may be selected"
             )
+        if path is None:
+            path = DEFAULT_SECP256K1_DERIVATION_PATH if secp256k1 else DEFAULT_DERIVATION_PATH
         key: PrivateKey
         if ml_dsa_44:
             key = derive_ml_dsa_44_private_key(phrase, path)

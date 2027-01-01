@@ -11,7 +11,12 @@ from ..account.multi_key_account import MultiKeyAccount
 from ..bcs import Serializer
 from ..config import AptosConfig
 from ..crypto.keys import PublicKey
-from ..errors import TransactionFailedError, TransactionTimeoutError
+from ..errors import (
+    ApiError,
+    TransactionFailedError,
+    TransactionSubmissionError,
+    TransactionTimeoutError,
+)
 from ..transactions.payload import (
     EntryFunction,
     Script,
@@ -23,7 +28,12 @@ from ..transactions.payload import (
 from ..transactions.raw_transaction import RawTransaction
 from ..transactions.signed_transaction import SignedTransaction
 from ..types.account_address import AccountAddress
-from .http_client import HttpClient
+from .http_client import HttpClient, is_ambiguous, is_transient, retry_delay
+
+# Limit for looking up a transaction after its submission had an unclear outcome.
+_LOOKUP_TIMEOUT_SECS = 10.0
+# Limit for the poll made when the wait deadline has just passed.
+_FINAL_POLL_TIMEOUT_SECS = 1.0
 
 
 class TransactionApi:
@@ -113,34 +123,95 @@ class TransactionApi:
         return SignedTransaction(raw_txn, auth)
 
     async def submit(self, signed_txn: SignedTransaction) -> str:
-        """Submit a signed transaction and return its hash."""
-        ser = Serializer()
-        signed_txn.serialize(ser)
+        """Submit a signed transaction and return its hash.
+
+        Transient failures are retried with the same bytes, which cannot execute twice. If a
+        response is lost, the transaction is looked up by its locally computed hash, so one that
+        was accepted is not reported as failed.
+
+        Raises:
+            TransactionSubmissionError: If it is unknown whether the transaction was accepted.
+            ApiError: If the node rejected the transaction.
+        """
         url = f"{self._config.node_url}/transactions"
-        result = await self._client.post_bcs(url, ser.output())
-        return result["hash"]
+        data = signed_txn.to_bytes()
+        txn_hash = signed_txn.hash()
+        ambiguous = False
+        attempt = 0
+        while True:
+            try:
+                result = await self._client.post_bcs(url, data, max_retries=0)
+                return result["hash"]
+            except ApiError as e:
+                error = e
+            ambiguous = ambiguous or is_ambiguous(error)
+            last_attempt = attempt >= self._config.max_retries or not is_transient(error)
+            # Once the outcome is ambiguous even a rejection such as SEQUENCE_NUMBER_TOO_OLD can
+            # mean that an earlier attempt was accepted.
+            if ambiguous and await self._is_known(txn_hash, lookups=3 if last_attempt else 1):
+                return txn_hash
+            if last_attempt:
+                if ambiguous:
+                    raise TransactionSubmissionError(txn_hash, error) from error
+                raise error
+            await asyncio.sleep(retry_delay(attempt))
+            attempt += 1
+
+    async def _is_known(self, txn_hash: str, lookups: int) -> bool:
+        """Whether the node knows the transaction, pending or committed."""
+        for lookup in range(lookups):
+            if lookup > 0:
+                # Another node behind the same endpoint may be slightly behind.
+                await asyncio.sleep(0.5)
+            try:
+                await self._get_by_hash_once(
+                    txn_hash, min(_LOOKUP_TIMEOUT_SECS, self._config.http_timeout_secs)
+                )
+                return True
+            except ApiError:
+                continue
+        return False
+
+    async def _get_by_hash_once(self, txn_hash: str, timeout_secs: float) -> dict[str, Any]:
+        return await self._client.get(
+            f"{self._config.node_url}/transactions/by_hash/{txn_hash}",
+            max_retries=0,
+            timeout_secs=timeout_secs,
+        )
 
     async def wait_for_transaction(self, txn_hash: str) -> dict[str, Any]:
-        """Wait for a transaction to be committed and return its result."""
-        deadline = time.time() + self._config.transaction_wait_secs
+        """Wait for a transaction to be committed and return its result.
 
-        while time.time() < deadline:
+        Polls for up to ``config.transaction_wait_secs``, then once more.
+
+        Raises:
+            TransactionFailedError: If the transaction was committed but failed.
+            TransactionTimeoutError: If it was not committed in time. It can still commit later.
+            ApiError: If the node rejects the lookup for a reason that retrying cannot fix.
+        """
+        deadline = time.monotonic() + self._config.transaction_wait_secs
+        while True:
+            remaining = deadline - time.monotonic()
+            last_error: ApiError | None = None
             try:
-                result = await self._client.get(
-                    f"{self._config.node_url}/transactions/by_hash/{txn_hash}"
+                result = await self._get_by_hash_once(
+                    txn_hash,
+                    min(remaining, self._config.http_timeout_secs)
+                    if remaining > 0
+                    else _FINAL_POLL_TIMEOUT_SECS,
                 )
-                if result.get("type") == "pending_transaction":
-                    await asyncio.sleep(1)
-                    continue
-                if not result.get("success", False):
-                    raise TransactionFailedError(txn_hash, result.get("vm_status", "unknown"))
-                return result
-            except Exception as e:
-                if isinstance(e, TransactionFailedError):
+                if result.get("type") != "pending_transaction":
+                    if not result.get("success", False):
+                        raise TransactionFailedError(txn_hash, result.get("vm_status", "unknown"))
+                    return result
+            except ApiError as e:
+                # 404: the node may not have seen the transaction yet.
+                if e.status_code != 404 and not is_transient(e):
                     raise
-                await asyncio.sleep(1)
-
-        raise TransactionTimeoutError(txn_hash)
+                last_error = e
+            if remaining <= 0:
+                raise TransactionTimeoutError(txn_hash, last_error) from last_error
+            await asyncio.sleep(max(0.0, min(1.0, deadline - time.monotonic())))
 
     async def sign_and_submit(
         self, raw_txn: RawTransaction, account: Account | MultiKeyAccount

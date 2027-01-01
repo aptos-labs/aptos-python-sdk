@@ -12,6 +12,28 @@ from ..config import AptosConfig
 from ..errors import ApiError
 
 _USER_AGENT = f"aptos-python-sdk-v2/{__version__}"
+_CURSOR_HEADER = "x-aptos-cursor"
+_LEDGER_VERSION_HEADER = "x-aptos-ledger-version"
+
+
+def is_ambiguous(error: ApiError) -> bool:
+    """Whether the server may have processed the request that raised ``error``.
+
+    True for lost or late responses and for 5xx. A connection that was never established and a
+    4xx (including 429) both mean the request had no effect.
+    """
+    if isinstance(error.__cause__, aiohttp.ClientConnectorError | aiohttp.ConnectionTimeoutError):
+        return False
+    return error.status_code in (0, 408) or error.status_code >= 500
+
+
+def is_transient(error: ApiError) -> bool:
+    """Whether the request that raised ``error`` may succeed if it is sent again."""
+    return error.status_code in (0, 408, 429) or error.status_code >= 500
+
+
+def retry_delay(attempt: int) -> float:
+    return min(2**attempt * 0.25, 2.0)
 
 
 class HttpClient:
@@ -33,6 +55,7 @@ class HttpClient:
             self._session = aiohttp.ClientSession(
                 connector=self._connector,
                 headers=headers,
+                timeout=aiohttp.ClientTimeout(total=self._config.http_timeout_secs),
             )
         return self._session
 
@@ -46,13 +69,40 @@ class HttpClient:
         """POST to a view endpoint that returns a JSON array."""
         return await self._request("POST", url, **kwargs)
 
-    async def post_bcs(self, url: str, data: bytes) -> dict[str, Any]:
+    async def get_page(
+        self, url: str, params: dict[str, str]
+    ) -> tuple[list[dict[str, Any]], str | None, str | None]:
+        """GET one page of a paginated list.
+
+        Returns the items, the cursor of the next page (``None`` on the last page), and the
+        ledger version the page was read at.
+        """
+        items, headers = await self._request("GET", url, params=params, with_headers=True)
+        return items, headers.get(_CURSOR_HEADER), headers.get(_LEDGER_VERSION_HEADER)
+
+    async def post_bcs_view(self, url: str, data: bytes) -> bytes:
+        """POST a BCS-encoded view request and return the BCS-encoded result."""
+        return await self._request(
+            "POST",
+            url,
+            data=data,
+            headers={
+                "Content-Type": "application/x.aptos.view_function+bcs",
+                "Accept": "application/x-bcs",
+            },
+            raw=True,
+        )
+
+    async def post_bcs(
+        self, url: str, data: bytes, *, max_retries: int | None = None
+    ) -> dict[str, Any]:
         """POST BCS-encoded bytes."""
         return await self._request(
             "POST",
             url,
             data=data,
             headers={"Content-Type": "application/x.aptos.signed_transaction+bcs"},
+            max_retries=max_retries,
         )
 
     async def post_bcs_for_simulation(self, url: str, data: bytes) -> list[dict[str, Any]]:
@@ -71,33 +121,48 @@ class HttpClient:
         url: str,
         *,
         expect_list: bool = False,
+        raw: bool = False,
+        with_headers: bool = False,
+        max_retries: int | None = None,
+        timeout_secs: float | None = None,
+        retry_ambiguous: bool = True,
         **kwargs: Any,
     ) -> Any:
-        session = self._ensure_session()
-        last_error: Exception | None = None
+        """Send a request, retrying transient failures, and decode the response.
 
-        for attempt in range(self._config.max_retries + 1):
+        Every failure to get a usable response raises :class:`ApiError`, with status 0 if there
+        was no HTTP status. ``max_retries`` and ``timeout_secs`` override the configuration.
+        With ``retry_ambiguous=False``, a request the server may already have processed is not
+        sent again.
+        """
+        session = self._ensure_session()
+        retries = self._config.max_retries if max_retries is None else max_retries
+        if timeout_secs is not None:
+            kwargs["timeout"] = aiohttp.ClientTimeout(total=timeout_secs)
+
+        attempt = 0
+        while True:
             try:
                 async with session.request(method, url, **kwargs) as resp:
                     if resp.status >= 400:
-                        body = await resp.text()
-                        if resp.status == 429 or resp.status >= 500:
-                            last_error = ApiError(body, resp.status)
-                            if attempt < self._config.max_retries:
-                                await asyncio.sleep(2**attempt * 0.25)
-                                continue
-                        raise ApiError(body, resp.status)
+                        raise ApiError(await resp.text(), resp.status)
+                    body = await (resp.read() if raw else resp.json())
+                    return (body, resp.headers) if with_headers else body
+            except ApiError as e:
+                error = e
+            except (aiohttp.ClientError, TimeoutError, ValueError) as e:
+                # ValueError: a success status with a body that is not JSON.
+                error = ApiError(str(e) or type(e).__name__, 0)
+                error.__cause__ = e
 
-                    if expect_list:
-                        return await resp.json()
-                    return await resp.json()
-            except aiohttp.ClientError as e:
-                last_error = ApiError(str(e), 0)
-                if attempt < self._config.max_retries:
-                    await asyncio.sleep(2**attempt * 0.25)
-                    continue
-
-        raise last_error  # type: ignore[misc]
+            if (
+                attempt >= retries
+                or not is_transient(error)
+                or (not retry_ambiguous and is_ambiguous(error))
+            ):
+                raise error
+            await asyncio.sleep(retry_delay(attempt))
+            attempt += 1
 
     async def close(self) -> None:
         if self._session and not self._session.closed:

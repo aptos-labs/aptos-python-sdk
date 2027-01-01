@@ -236,10 +236,12 @@ bcs_args = ser.output()
 
 result_bytes = await aptos.general.view_bcs(
     "0x1::some_module", "some_function",
-    [],       # type arguments
-    bcs_args, # BCS-encoded arguments
+    [],         # type arguments
+    [bcs_args], # one BCS-encoded value per argument
 )
 ```
+
+The result is the BCS encoding of the list of return values: their ULEB128 count, then each value.
 
 ### 10. Faucet
 
@@ -276,7 +278,8 @@ from aptos_sdk.v2.errors import (
     ApiError,                  # HTTP errors (has .status_code)
     AccountNotFoundError,      # 404 for account
     ResourceNotFoundError,     # 404 for resource
-    TransactionTimeoutError,   # wait exceeded timeout
+    TransactionSubmissionError,  # unknown whether a submit was accepted (has .txn_hash)
+    TransactionTimeoutError,   # wait exceeded timeout (has .txn_hash, .last_error)
     TransactionFailedError,    # committed but VM failed (has .vm_status)
     BcsSerializationError,     # BCS encoding error
     BcsDeserializationError,   # BCS decoding error
@@ -337,7 +340,20 @@ account = Account.from_mnemonic(phrase, secp256k1=True)
 # Derive raw keys with custom BIP-44 path
 key = derive_ed25519_private_key(phrase, "m/44'/637'/0'/0'/0'")
 key = derive_ed25519_private_key(phrase, "m/44'/637'/1'/0'/0'")  # account index 1
+key = derive_secp256k1_private_key(phrase, "m/44'/637'/1'/0/0")  # account index 1
 ```
+
+Paths are derived exactly as written. Ed25519 requires every segment to be hardened (`'`); Secp256k1 accepts hardened or non-hardened change and address segments, which give different keys.
+
+> **Secp256k1 accounts created from a mnemonic before this change have a different address.** Releases up to 0.13.2 (standalone v2: 0.2.2) derived the key from the SLIP-0010 *Ed25519* tree, so no other wallet could restore it. The default is now BIP-32 at `m/44'/637'/0'/0/0`, as in the TypeScript SDK. Move any funds out of an old account with the deprecated helper, passing the path that you used before if it was not the default:
+>
+> ```python
+> from aptos_sdk.v2.crypto import derive_secp256k1_private_key_legacy
+>
+> old_account = Account.from_private_key(derive_secp256k1_private_key_legacy(phrase))
+> ```
+>
+> Ed25519 accounts are not affected.
 
 ### 14. BCS serialization
 

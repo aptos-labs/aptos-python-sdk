@@ -1,11 +1,14 @@
 """Unit tests for GeneralApi — ledger info, blocks, view functions, table items."""
 
 import pytest
-from aioresponses import aioresponses
+from aioresponses import CallbackResult, aioresponses
 
 from aptos_sdk_v2.api.general_api import GeneralApi
 from aptos_sdk_v2.api.http_client import HttpClient
+from aptos_sdk_v2.bcs import Deserializer, Serializer
 from aptos_sdk_v2.config import AptosConfig
+from aptos_sdk_v2.errors import ApiError
+from aptos_sdk_v2.types.type_tag import TypeTag
 
 NODE = "https://fullnode.devnet.aptoslabs.com/v1"
 
@@ -104,3 +107,44 @@ class TestView:
             result = await api.view("0x1::coin", "balance", ["0x1::aptos_coin::AptosCoin"], ["0x1"])
             assert result == ["1000"]
             assert isinstance(result, list)
+
+
+class TestViewBcs:
+    @pytest.mark.parametrize(
+        ("args", "expected"),
+        [
+            (b"", []),
+            ([], []),
+            (b"\x02\x01\x02", [b"\x02\x01\x02"]),
+            ([b"\x01", b"\x02\x03"], [b"\x01", b"\x02\x03"]),
+        ],
+    )
+    async def test_request_encoding(self, api, args, expected):
+        """The node reads the arguments as a vector with one byte string per argument."""
+        bodies = []
+
+        def reply(url, **kwargs):
+            bodies.append(kwargs["data"])
+            return CallbackResult(body=b"\x01\x01")
+
+        with aioresponses() as m:
+            m.post(f"{NODE}/view", callback=reply)
+            result = await api.view_bcs("0x1::account", "exists_at", ["u8"], args)
+        assert result == b"\x01\x01"
+
+        der = Deserializer(bodies[0])
+        assert der.fixed_bytes(32) == b"\x00" * 31 + b"\x01"
+        assert (der.str(), der.str()) == ("account", "exists_at")
+        assert der.sequence(TypeTag.deserialize) == [TypeTag.from_str("u8")]
+        assert der.sequence(Deserializer.to_bytes) == expected
+        assert der.remaining() == 0
+
+    async def test_errors_are_retried_and_wrapped(self, api):
+        ser = Serializer()
+        ser.u8(1)
+        with aioresponses() as m:
+            m.post(f"{NODE}/view", status=429)
+            m.post(f"{NODE}/view", status=400, body="bad")
+            with pytest.raises(ApiError) as exc_info:
+                await api.view_bcs("0x1::a", "b", [], [ser.output()])
+        assert exc_info.value.status_code == 400

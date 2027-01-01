@@ -43,9 +43,65 @@ class AccountApi:
         return await self._client.get(url)
 
     async def get_resources(self, address: AccountAddress) -> list[dict[str, Any]]:
-        url = f"{self._config.node_url}/accounts/{address}/resources"
-        return await self._client.get(url)  # type: ignore[return-value]
+        """Get every resource of an account, following pagination."""
+        return await self._get_all_pages(address, "resources")
 
     async def get_modules(self, address: AccountAddress) -> list[dict[str, Any]]:
-        url = f"{self._config.node_url}/accounts/{address}/modules"
-        return await self._client.get(url)  # type: ignore[return-value]
+        """Get every module of an account, following pagination."""
+        return await self._get_all_pages(address, "modules")
+
+    async def get_resources_page(
+        self,
+        address: AccountAddress,
+        *,
+        limit: int | None = None,
+        cursor: str | None = None,
+        ledger_version: int | None = None,
+    ) -> tuple[list[dict[str, Any]], str | None]:
+        """Get one page of resources and the cursor of the next page (``None`` on the last).
+
+        Pass the same ``ledger_version`` for every page to read a consistent snapshot.
+        """
+        items, next_cursor, _ = await self._get_page(
+            address, "resources", limit, cursor, ledger_version
+        )
+        return items, next_cursor
+
+    async def get_modules_page(
+        self,
+        address: AccountAddress,
+        *,
+        limit: int | None = None,
+        cursor: str | None = None,
+        ledger_version: int | None = None,
+    ) -> tuple[list[dict[str, Any]], str | None]:
+        """Get one page of modules and the cursor of the next page (``None`` on the last).
+
+        Pass the same ``ledger_version`` for every page to read a consistent snapshot.
+        """
+        items, next_cursor, _ = await self._get_page(
+            address, "modules", limit, cursor, ledger_version
+        )
+        return items, next_cursor
+
+    async def _get_page(
+        self,
+        address: AccountAddress,
+        kind: str,
+        limit: int | None,
+        cursor: str | None,
+        ledger_version: int | str | None,
+    ) -> tuple[list[dict[str, Any]], str | None, str | None]:
+        params = {"limit": limit, "start": cursor, "ledger_version": ledger_version}
+        return await self._client.get_page(
+            f"{self._config.node_url}/accounts/{address}/{kind}",
+            {key: str(value) for key, value in params.items() if value is not None},
+        )
+
+    async def _get_all_pages(self, address: AccountAddress, kind: str) -> list[dict[str, Any]]:
+        items, cursor, version = await self._get_page(address, kind, None, None, None)
+        while cursor is not None:
+            # Read the remaining pages at the version of the first one.
+            page, cursor, _ = await self._get_page(address, kind, None, cursor, version)
+            items.extend(page)
+        return items

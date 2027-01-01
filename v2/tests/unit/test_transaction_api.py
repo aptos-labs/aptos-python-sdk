@@ -1,16 +1,26 @@
 """Unit tests for TransactionApi — build, simulate, sign, submit, wait pipeline."""
 
+import asyncio
 import time
 
+import aiohttp
 import pytest
+from aiohttp import web
+from aiohttp.test_utils import TestServer
 from aioresponses import aioresponses
 
 from aptos_sdk_v2.account.account import Account
 from aptos_sdk_v2.api.http_client import HttpClient
 from aptos_sdk_v2.api.transaction_api import TransactionApi
 from aptos_sdk_v2.config import AptosConfig
-from aptos_sdk_v2.errors import TransactionFailedError, TransactionTimeoutError
+from aptos_sdk_v2.errors import (
+    ApiError,
+    TransactionFailedError,
+    TransactionSubmissionError,
+    TransactionTimeoutError,
+)
 from aptos_sdk_v2.transactions.payload import EntryFunction, TransactionPayload
+from aptos_sdk_v2.transactions.raw_transaction import RawTransaction
 from aptos_sdk_v2.types.account_address import AccountAddress
 from aptos_sdk_v2.types.type_tag import StructTag, TypeTag
 
@@ -46,6 +56,13 @@ async def api(config):
     client = HttpClient(config)
     yield TransactionApi(config, client)
     await client.close()
+
+
+@pytest.fixture
+def fast_sleep(monkeypatch):
+    """Make the delays between attempts instantaneous."""
+    sleep = asyncio.sleep
+    monkeypatch.setattr(asyncio, "sleep", lambda _secs: sleep(0))
 
 
 @pytest.fixture
@@ -177,22 +194,58 @@ class TestWaitForTransaction:
             assert exc_info.value.txn_hash == "0xfail"
             assert exc_info.value.vm_status == "ABORT_CODE"
 
-    async def test_timeout_raises(self, api, monkeypatch):
-        call_count = 0
-
-        def fake_time():
-            nonlocal call_count
-            call_count += 1
-            # First call: deadline = base + 5
-            # Second call (loop check): past deadline
-            if call_count <= 1:
-                return 1000.0
-            return 1006.0  # Past the 5s deadline
-
-        monkeypatch.setattr(time, "time", fake_time)
-        with pytest.raises(TransactionTimeoutError) as exc_info:
-            await api.wait_for_transaction("0xtimeout")
+    async def test_timeout_raises(self, fast_sleep):
+        config = AptosConfig(transaction_wait_secs=0)
+        client = HttpClient(config)
+        try:
+            with aioresponses() as m:
+                url = f"{NODE}/transactions/by_hash/0xtimeout"
+                m.get(url, payload={"type": "pending_transaction"}, repeat=True)
+                with pytest.raises(TransactionTimeoutError) as exc_info:
+                    await TransactionApi(config, client).wait_for_transaction("0xtimeout")
+        finally:
+            await client.close()
         assert exc_info.value.txn_hash == "0xtimeout"
+        assert exc_info.value.last_error is None
+
+    async def test_deadline_bounds_a_hanging_node(self):
+        """A request that never completes must not outlive the deadline."""
+
+        async def hang(request):
+            await asyncio.sleep(30)
+
+        app = web.Application()
+        app.router.add_get("/v1/transactions/by_hash/{hash}", hang)
+        server = TestServer(app)
+        await server.start_server()
+        config = AptosConfig(
+            fullnode_url=str(server.make_url("/v1")), transaction_wait_secs=1, max_retries=3
+        )
+        client = HttpClient(config)
+        try:
+            started = time.monotonic()
+            with pytest.raises(TransactionTimeoutError) as exc_info:
+                await TransactionApi(config, client).wait_for_transaction("0xslow")
+            assert time.monotonic() - started < 5
+            assert exc_info.value.last_error.status_code == 0
+        finally:
+            await client.close()
+            await server.close()
+
+    @pytest.mark.parametrize("status", [404, 408, 429, 500, 503])
+    async def test_retryable_status_is_polled_again(self, api, fast_sleep, status):
+        url = f"{NODE}/transactions/by_hash/0xabc"
+        with aioresponses() as m:
+            m.get(url, status=status)
+            m.get(url, payload={"type": "user_transaction", "success": True})
+            assert (await api.wait_for_transaction("0xabc"))["success"] is True
+
+    async def test_other_client_error_surfaces_at_once(self, api):
+        with aioresponses() as m:
+            m.get(f"{NODE}/transactions/by_hash/0xbad", status=400, body="bad hash")
+            with pytest.raises(ApiError) as exc_info:
+                await api.wait_for_transaction("0xbad")
+            assert exc_info.value.status_code == 400
 
     async def test_transient_api_error_then_success(self):
         """Error must propagate out of HttpClient to trigger wait_for_transaction's handler."""
@@ -265,3 +318,71 @@ class TestGetters:
             )
             result = await api.get_by_version(42)
             assert result["version"] == "42"
+
+
+class TestAmbiguousSubmit:
+    """A submission whose response was lost is resolved by looking up the local hash."""
+
+    @pytest.fixture
+    def signed(self, api, account):
+        raw = RawTransaction(
+            sender=account.address,
+            sequence_number=0,
+            payload=_dummy_payload(),
+            max_gas_amount=1000,
+            gas_unit_price=100,
+            expiration_timestamps_secs=2_000_000_000,
+            chain_id=4,
+        )
+        return api.sign(raw, account)
+
+    def _lookup_url(self, signed):
+        return f"{NODE}/transactions/by_hash/{signed.hash()}"
+
+    @pytest.mark.parametrize(
+        "lost",
+        [
+            {"exception": aiohttp.ServerDisconnectedError()},
+            {"exception": TimeoutError()},
+            {"status": 503},
+        ],
+    )
+    async def test_accepted_transaction_is_found(self, api, signed, fast_sleep, lost):
+        with aioresponses() as m:
+            m.post(f"{NODE}/transactions", **lost)
+            m.get(self._lookup_url(signed), payload={"type": "pending_transaction"})
+            assert await api.submit(signed) == signed.hash()
+
+    async def test_rejected_retry_of_accepted_transaction(self, api, signed, fast_sleep):
+        """SEQUENCE_NUMBER_TOO_OLD on a retry means the first attempt went through."""
+        with aioresponses() as m:
+            m.post(f"{NODE}/transactions", status=500)
+            m.get(self._lookup_url(signed), status=404)
+            m.post(f"{NODE}/transactions", status=400, body="SEQUENCE_NUMBER_TOO_OLD")
+            m.get(self._lookup_url(signed), status=404)
+            m.get(self._lookup_url(signed), payload={"type": "user_transaction"})
+            assert await api.submit(signed) == signed.hash()
+
+    async def test_unknown_outcome_carries_the_hash(self, api, signed, fast_sleep):
+        with aioresponses() as m:
+            m.post(f"{NODE}/transactions", status=503, repeat=True)
+            m.get(self._lookup_url(signed), status=404, repeat=True)
+            with pytest.raises(TransactionSubmissionError) as exc_info:
+                await api.submit(signed)
+        assert exc_info.value.txn_hash == signed.hash()
+        assert exc_info.value.status_code == 503
+        assert isinstance(exc_info.value, ApiError)
+
+    async def test_plain_rejection_is_an_api_error(self, api, signed):
+        with aioresponses() as m:
+            m.post(f"{NODE}/transactions", status=400, body="INVALID_SIGNATURE")
+            with pytest.raises(ApiError) as exc_info:
+                await api.submit(signed)
+        assert type(exc_info.value) is ApiError
+
+    async def test_rate_limited_submit_is_resent_without_lookup(self, api, signed, fast_sleep):
+        with aioresponses() as m:
+            m.post(f"{NODE}/transactions", status=429)
+            m.post(f"{NODE}/transactions", payload={"hash": signed.hash()})
+            assert await api.submit(signed) == signed.hash()
+            assert all(method == "POST" for method, _ in m.requests)

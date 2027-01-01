@@ -19,7 +19,11 @@ class FaucetApi:
         self._client = client
 
     async def fund_account(self, address: AccountAddress, amount: int) -> dict[str, Any]:
-        """Fund an account with the specified amount of APT (in octas)."""
+        """Fund an account with the specified amount of APT (in octas).
+
+        A request the faucet may already have processed (lost response, timeout, or 5xx) is not
+        retried, since that could mint twice.
+        """
         url = f"{self._config.faucet_endpoint}/fund"
         return await self._client.post(
             url,
@@ -27,4 +31,5 @@ class FaucetApi:
                 "address": str(address),
                 "amount": amount,
             },
+            retry_ambiguous=False,
         )

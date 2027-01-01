@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from collections.abc import Sequence
 from typing import Any
 
 from ..config import AptosConfig
@@ -80,12 +81,20 @@ class GeneralApi:
         module: str,
         function: str,
         ty_args: list[str],
-        args: bytes,
+        args: Sequence[bytes] | bytes,
     ) -> bytes:
         """Execute a view function with BCS-encoded arguments and return BCS bytes.
 
         This is useful for complex argument types (vectors, options) that are
         difficult to represent as JSON strings.
+
+        Args:
+            args: One BCS-encoded value per argument. A single ``bytes`` value is taken as the
+                only argument, or as no arguments if it is empty.
+
+        Returns:
+            The BCS encoding of the list of return values: their ULEB128 count, then each
+            value. For example, a function returning ``true`` yields ``01 01``.
         """
         from ..bcs import Serializer
         from ..transactions.payload import ModuleId
@@ -103,23 +112,9 @@ class GeneralApi:
         ser.uleb128(len(parsed_ty_args))
         for ty in parsed_ty_args:
             ty.serialize(ser)
-        ser.to_bytes(args)
+        if isinstance(args, bytes):
+            args = [args] if args else []
+        ser.sequence(list(args), Serializer.to_bytes)
         bcs_body = ser.output()
 
-        url = f"{self._config.node_url}/view"
-        session = self._client._ensure_session()
-        async with session.request(
-            "POST",
-            url,
-            data=bcs_body,
-            headers={
-                "Content-Type": "application/x.aptos.view_function+bcs",
-                "Accept": "application/x-bcs",
-            },
-        ) as resp:
-            if resp.status >= 400:
-                from ..errors import ApiError
-
-                body = await resp.text()
-                raise ApiError(body, resp.status)
-            return await resp.read()
+        return await self._client.post_bcs_view(f"{self._config.node_url}/view", bcs_body)

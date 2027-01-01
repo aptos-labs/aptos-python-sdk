@@ -8,7 +8,7 @@ import sys
 from aptos_sdk.account import Account
 from aptos_sdk.aptos_cli_wrapper import AptosCLIWrapper
 from aptos_sdk.async_client import FaucetClient, RestClient
-from aptos_sdk.package_publisher import MODULE_ADDRESS, PackagePublisher, PublishMode
+from aptos_sdk.package_publisher import PackagePublisher, PublishMode
 
 from .common import (
     APTOS_CORE_PATH,
@@ -48,7 +48,7 @@ async def main(package_dir):
     # Deploy package to code object.
     print("\n=== Object Code Deployment ===")
     deploy_txn_hash = await package_publisher.publish_package_in_path(
-        alice, package_dir, MODULE_ADDRESS, publish_mode=PublishMode.OBJECT_DEPLOY
+        alice, package_dir, publish_mode=PublishMode.OBJECT_DEPLOY
     )
 
     print(f"Tx submitted: {deploy_txn_hash[0]}")
@@ -59,7 +59,6 @@ async def main(package_dir):
     upgrade_txn_hash = await package_publisher.publish_package_in_path(
         alice,
         package_dir,
-        MODULE_ADDRESS,
         publish_mode=PublishMode.OBJECT_UPGRADE,
         code_object=code_object_address,
     )

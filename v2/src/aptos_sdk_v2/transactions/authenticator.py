@@ -139,6 +139,17 @@ class SingleSenderAuthenticator:
         serializer.struct(self.sender)
 
 
+def _pair_secondary_signers(
+    addresses: list[AccountAddress], authenticators: list[AccountAuthenticator]
+) -> list[tuple[AccountAddress, AccountAuthenticator]]:
+    if len(addresses) != len(authenticators):
+        raise BcsDeserializationError(
+            f"Got {len(addresses)} secondary signer address(es) but "
+            f"{len(authenticators)} authenticator(s)"
+        )
+    return list(zip(addresses, authenticators))
+
+
 class MultiAgentAuthenticator:
     """Multi-agent authenticator: sender + secondary signers."""
 
@@ -170,7 +181,7 @@ class MultiAgentAuthenticator:
         sender = deserializer.struct(AccountAuthenticator)
         addresses = deserializer.sequence(AccountAddress.deserialize)
         authenticators = deserializer.sequence(AccountAuthenticator.deserialize)
-        return cls(sender, list(zip(addresses, authenticators)))
+        return cls(sender, _pair_secondary_signers(addresses, authenticators))
 
     def serialize(self, serializer: Serializer) -> None:
         serializer.struct(self.sender)
@@ -224,7 +235,7 @@ class FeePayerAuthenticator:
         fee_payer_auth = deserializer.struct(AccountAuthenticator)
         return cls(
             sender,
-            list(zip(addresses, authenticators)),
+            _pair_secondary_signers(addresses, authenticators),
             (fee_payer_addr, fee_payer_auth),
         )
 

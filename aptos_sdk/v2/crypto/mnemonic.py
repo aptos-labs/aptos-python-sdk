@@ -2,14 +2,15 @@
 
 from __future__ import annotations
 
+import warnings
+
 from bip_utils import (
+    Bip32Slip10Ed25519,
+    Bip32Slip10Secp256k1,
     Bip39MnemonicGenerator,
     Bip39MnemonicValidator,
     Bip39SeedGenerator,
     Bip39WordsNum,
-    Bip44,
-    Bip44Changes,
-    Bip44Coins,
 )
 
 from ..errors import InvalidKeyError, InvalidMnemonicError
@@ -20,6 +21,10 @@ from .slh_dsa_sha2_128s import SlhDsaSha2128sPrivateKey
 
 # Aptos BIP-44 path: m/44'/637'/0'/0'/0'
 DEFAULT_DERIVATION_PATH = "m/44'/637'/0'/0'/0'"
+# Secp256k1 uses BIP-32, where the change and address segments are not hardened by convention.
+DEFAULT_SECP256K1_DERIVATION_PATH = "m/44'/637'/0'/0/0"
+
+_HARDENED_OFFSET = 0x80000000
 
 
 def generate_mnemonic(word_count: int = 12) -> str:
@@ -39,90 +44,104 @@ def validate_mnemonic(phrase: str) -> bool:
     return Bip39MnemonicValidator().IsValid(phrase)
 
 
+def _parse_bip44_path(path: str, *, allow_non_hardened: bool) -> str:
+    """Validate an Aptos BIP-44 path and return it unchanged.
+
+    The purpose, coin, and account segments must be hardened. The change and address segments
+    must be too unless ``allow_non_hardened`` is set. Hardening markers are never added or
+    dropped: a path that cannot be derived exactly as written is rejected.
+    """
+    parts = path.split("/")
+    if len(parts) != 6 or parts[:3] != ["m", "44'", "637'"]:
+        raise InvalidMnemonicError(
+            f"Invalid derivation path: {path}. "
+            "Expected BIP-44 format: m/44'/637'/account'/change'/address'"
+        )
+    for position, segment in enumerate(parts[3:]):
+        digits = segment.removesuffix("'")
+        if not digits.isascii() or not digits.isdigit():
+            raise InvalidMnemonicError(
+                f"Invalid derivation path: {path}. Non-numeric segment: {segment!r}"
+            )
+        if len(digits) > 1 and digits[0] == "0":
+            raise InvalidMnemonicError(
+                f"Invalid derivation path: {path}. Segment {segment!r} has leading zeroes"
+            )
+        if len(digits) > 10 or int(digits) >= _HARDENED_OFFSET:
+            raise InvalidMnemonicError(
+                f"Invalid derivation path: {path}. Index {digits} must be below 2^31"
+            )
+        if digits == segment and (position == 0 or not allow_non_hardened):
+            raise InvalidMnemonicError(
+                f"Invalid derivation path: {path}. Segment {segment!r} must be hardened"
+            )
+    return path
+
+
+def _mnemonic_to_seed(phrase: str) -> bytes:
+    if not validate_mnemonic(phrase):
+        raise InvalidMnemonicError("Invalid mnemonic phrase")
+    return Bip39SeedGenerator(phrase).Generate()
+
+
 def derive_ed25519_private_key(
     phrase: str,
     path: str = DEFAULT_DERIVATION_PATH,
 ) -> Ed25519PrivateKey:
-    """Derive an Ed25519 private key from a mnemonic phrase using SLIP-0010 (BIP-44)."""
-    if not validate_mnemonic(phrase):
-        raise InvalidMnemonicError("Invalid mnemonic phrase")
+    """Derive an Ed25519 private key from a mnemonic phrase using SLIP-0010.
 
-    seed = Bip39SeedGenerator(phrase).Generate()
-
-    # Parse the BIP-44 derivation path: m/44'/637'/account'/change'/address'
-    parts = path.replace("'", "").split("/")
-    if len(parts) != 6 or parts[0] != "m" or parts[1] != "44" or parts[2] != "637":
-        raise InvalidMnemonicError(
-            f"Invalid derivation path: {path}. "
-            "Expected BIP-44 format: m/44'/637'/account'/change'/address'"
-        )
-    try:
-        account_idx = int(parts[3])
-        change_idx = int(parts[4])
-        address_idx = int(parts[5])
-    except ValueError as exc:
-        raise InvalidMnemonicError(
-            f"Invalid derivation path: {path}. Non-numeric segment: {exc}"
-        ) from exc
-    if change_idx != 0:
-        raise InvalidMnemonicError(
-            f"Invalid derivation path: {path}. Aptos uses change index 0 (external chain) only."
-        )
-
-    bip44_ctx = (
-        Bip44.FromSeed(seed, Bip44Coins.APTOS)
-        .Purpose()
-        .Coin()
-        .Account(account_idx)
-        .Change(Bip44Changes.CHAIN_EXT)
-        .AddressIndex(address_idx)
-    )
-
-    raw_key = bip44_ctx.PrivateKey().Raw().ToBytes()
-    return Ed25519PrivateKey.from_hex(raw_key)
+    Every path segment must be hardened (``m/44'/637'/account'/change'/address'``), since
+    SLIP-0010 defines no other derivation for Ed25519.
+    """
+    seed = _mnemonic_to_seed(phrase)
+    _parse_bip44_path(path, allow_non_hardened=False)
+    node = Bip32Slip10Ed25519.FromSeed(seed).DerivePath(path)
+    return Ed25519PrivateKey.from_hex(node.PrivateKey().Raw().ToBytes())
 
 
 def derive_secp256k1_private_key(
     phrase: str,
+    path: str = DEFAULT_SECP256K1_DERIVATION_PATH,
+) -> Secp256k1PrivateKey:
+    """Derive a Secp256k1 private key from a mnemonic phrase using BIP-32.
+
+    The path is ``m/44'/637'/account'/change/address``. The last two segments may be hardened
+    or not and are derived exactly as written, so ``0/0`` and ``0'/0'`` are different keys.
+
+    Releases up to 0.13.2 (standalone v2: 0.2.2) derived a different key here; see
+    :func:`derive_secp256k1_private_key_legacy` to recover accounts created with them.
+    """
+    seed = _mnemonic_to_seed(phrase)
+    _parse_bip44_path(path, allow_non_hardened=True)
+    node = Bip32Slip10Secp256k1.FromSeed(seed).DerivePath(path)
+    return Secp256k1PrivateKey.from_hex(node.PrivateKey().Raw().ToBytes())
+
+
+def derive_secp256k1_private_key_legacy(
+    phrase: str,
     path: str = DEFAULT_DERIVATION_PATH,
 ) -> Secp256k1PrivateKey:
-    """Derive a Secp256k1 private key from a mnemonic phrase using BIP-32/BIP-44."""
-    if not validate_mnemonic(phrase):
-        raise InvalidMnemonicError("Invalid mnemonic phrase")
+    """Reproduce the incorrect Secp256k1 derivation of releases up to 0.13.2 (v2: 0.2.2).
 
-    seed = Bip39SeedGenerator(phrase).Generate()
-
-    # Parse the BIP-44 derivation path: m/44'/637'/account'/change'/address'
-    parts = path.replace("'", "").split("/")
-    if len(parts) != 6 or parts[0] != "m" or parts[1] != "44" or parts[2] != "637":
-        raise InvalidMnemonicError(
-            f"Invalid derivation path: {path}. "
-            "Expected BIP-44 format: m/44'/637'/account'/change'/address'"
-        )
-    try:
-        account_idx = int(parts[3])
-        change_idx = int(parts[4])
-        address_idx = int(parts[5])
-    except ValueError as exc:
-        raise InvalidMnemonicError(
-            f"Invalid derivation path: {path}. Non-numeric segment: {exc}"
-        ) from exc
-    if change_idx != 0:
-        raise InvalidMnemonicError(
-            f"Invalid derivation path: {path}. Aptos uses change index 0 (external chain) only."
-        )
-
-    bip44_ctx = (
-        Bip44.FromSeed(seed, Bip44Coins.APTOS)
-        .Purpose()
-        .Coin()
-        .Account(account_idx)
-        .Change(Bip44Changes.CHAIN_EXT)
-        .AddressIndex(address_idx)
+    .. deprecated::
+        Only for moving funds out of accounts created by those releases. They used the SLIP-0010
+        *Ed25519* tree, so the secret equals the Ed25519 key of the same phrase and no other
+        wallet derives it, and they ignored hardening markers in ``path``.
+    """
+    warnings.warn(
+        "derive_secp256k1_private_key_legacy reproduces an incorrect derivation; use it only "
+        "to recover funds, then move them to a derive_secp256k1_private_key account",
+        DeprecationWarning,
+        stacklevel=2,
     )
-
-    raw_key = bip44_ctx.PrivateKey().Raw().ToBytes()
-    return Secp256k1PrivateKey.from_hex(raw_key)
+    parts = path.replace("'", "").split("/")
+    if len(parts) != 6 or parts[:3] != ["m", "44", "637"] or parts[4] != "0":
+        raise InvalidMnemonicError(
+            f"Invalid derivation path: {path}. Expected m/44'/637'/account'/0'/address'"
+        )
+    hardened = f"m/44'/637'/{parts[3]}'/0'/{parts[5]}'"
+    key = derive_ed25519_private_key(phrase, hardened)
+    return Secp256k1PrivateKey.from_hex(key.hex(), strict=False)
 
 
 def derive_slh_dsa_sha2_128s_private_key(
