@@ -6,9 +6,11 @@ from .keys import PrivateKey, PrivateKeyVariant, PublicKey, Signature
 from .ml_dsa_44 import MlDsa44PrivateKey, MlDsa44PublicKey, MlDsa44Signature
 from .mnemonic import (
     DEFAULT_DERIVATION_PATH,
+    DEFAULT_SECP256K1_DERIVATION_PATH,
     derive_ed25519_private_key,
     derive_ml_dsa_44_private_key,
     derive_secp256k1_private_key,
+    derive_secp256k1_private_key_legacy,
     derive_slh_dsa_sha2_128s_private_key,
     generate_mnemonic,
     validate_mnemonic,
@@ -29,6 +31,7 @@ __all__ = [
     "AnySignatureVariant",
     "AuthenticationKey",
     "DEFAULT_DERIVATION_PATH",
+    "DEFAULT_SECP256K1_DERIVATION_PATH",
     "Ed25519PrivateKey",
     "Ed25519PublicKey",
     "Ed25519Signature",
@@ -51,6 +54,7 @@ __all__ = [
     "derive_ed25519_private_key",
     "derive_ml_dsa_44_private_key",
     "derive_secp256k1_private_key",
+    "derive_secp256k1_private_key_legacy",
     "derive_slh_dsa_sha2_128s_private_key",
     "generate_mnemonic",
     "validate_mnemonic",
