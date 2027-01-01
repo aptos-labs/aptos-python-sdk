@@ -338,3 +338,93 @@ class TestTypeTagFromStr:
         tag = TypeTag.from_str("0x1::pair::Pair<u8, vector<u16>>")
         assert isinstance(tag.value, StructTag)
         assert len(tag.value.type_args) == 2
+
+
+class TestSignedIntegerTags:
+    def test_bcs_indexes_and_round_trip(self):
+        from aptos_sdk_v2.bcs import Deserializer, Serializer
+
+        for index, bits in enumerate((8, 16, 32, 64, 128, 256), start=12):
+            tag = TypeTag.from_str(f"i{bits}")
+            ser = Serializer()
+            tag.serialize(ser)
+            assert ser.output() == bytes([index])
+            assert str(tag) == f"i{bits}"
+            decoded = TypeTag.deserialize(Deserializer(ser.output()))
+            assert decoded == tag
+            assert type(decoded.value) is type(tag.value)
+
+    def test_as_generic_argument(self):
+        tag = TypeTag.from_str("0x1::a::B<i64, vector<i8>>")
+        assert str(tag) == "0x1::a::B<i64, vector<i8>>"
+
+    def test_tag_value_methods(self):
+        from aptos_sdk_v2.bcs import Deserializer, Serializer
+
+        for bits in (8, 16, 32, 64, 128, 256):
+            tag_class = type(TypeTag.from_str(f"i{bits}").value)
+            ser = Serializer()
+            tag_class(-5).serialize(ser)
+            assert len(ser.output()) == bits // 8
+            decoded = tag_class.deserialize(Deserializer(ser.output()))
+            assert decoded == tag_class(-5)
+            assert str(decoded) == "-5"
+
+
+MALFORMED_TYPE_TAGS = [
+    "",
+    "vector<u8",
+    "vector<u8>>",
+    "vector<>",
+    "vector<u8,>",
+    "vector<u8>x",
+    "vec tor<u8>",
+    "u 8",
+    "u8 u8",
+    "u8>",
+    "<u8>",
+    "0x1::a::B C",
+    "0x1::a ::B",
+    "0x1::a::b-c",
+    "0x1::a::1B",
+    "0x1::1a::B",
+    "0x1::a::_",
+    "0x1::a::B::C",
+    "0x1::a::B<u8>C",
+    "0x1::a::B<u8 u8>",
+    "0x1::a::B<vector<u8>",
+    "0x1::a::B\u00e9",
+    "0xzz::a::B",
+]
+
+
+class TestMalformedInput:
+    def test_malformed_rejected(self):
+        import pytest
+
+        from aptos_sdk_v2.errors import InvalidTypeTagError
+
+        for text in MALFORMED_TYPE_TAGS:
+            with pytest.raises(InvalidTypeTagError):
+                TypeTag.from_str(text)
+            with pytest.raises(InvalidTypeTagError):
+                StructTag.from_str(text)
+
+    def test_struct_from_str_rejects_list_and_non_struct(self):
+        import pytest
+
+        from aptos_sdk_v2.errors import InvalidTypeTagError
+
+        for text in ("0x1::a::B, 0x1::c::D", "u8", "vector<u8>"):
+            with pytest.raises(InvalidTypeTagError):
+                StructTag.from_str(text)
+
+    def test_whitespace_around_arguments_accepted(self):
+        for text in (
+            "0x1::a::B<u8,vector<u16>>",
+            " 0x1::a::B < u8 ,\tvector< u16 > > ",
+        ):
+            assert str(TypeTag.from_str(text)) == "0x1::a::B<u8, vector<u16>>"
+
+    def test_underscore_identifiers_accepted(self):
+        assert str(TypeTag.from_str("0x1::_a::_B_1")) == "0x1::_a::_B_1"

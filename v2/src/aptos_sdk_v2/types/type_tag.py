@@ -2,11 +2,15 @@
 
 from __future__ import annotations
 
+import re
 from dataclasses import dataclass
 
 from ..bcs import Deserializer, Serializer
-from ..errors import InvalidTypeTagError
+from ..errors import InvalidAddressError, InvalidTypeTagError
 from .account_address import AccountAddress
+
+# A Move identifier: a letter, or an underscore followed by at least one more character.
+_IDENTIFIER = re.compile(r"(?:[A-Za-z][A-Za-z0-9_]*|_[A-Za-z0-9_]+)")
 
 
 class TypeTagVariant:
@@ -21,6 +25,13 @@ class TypeTagVariant:
     U16 = 8
     U32 = 9
     U256 = 10
+    # 11 is the function type tag, which this SDK does not support.
+    I8 = 12
+    I16 = 13
+    I32 = 14
+    I64 = 15
+    I128 = 16
+    I256 = 17
 
 
 # Maps variant discriminant → canonical type-name string used by TypeTag.__str__.
@@ -35,6 +46,12 @@ _PRIMITIVE_TYPE_NAMES: dict[int, str] = {
     TypeTagVariant.U256: "u256",
     TypeTagVariant.ACCOUNT_ADDRESS: "address",
     TypeTagVariant.SIGNER: "signer",
+    TypeTagVariant.I8: "i8",
+    TypeTagVariant.I16: "i16",
+    TypeTagVariant.I32: "i32",
+    TypeTagVariant.I64: "i64",
+    TypeTagVariant.I128: "i128",
+    TypeTagVariant.I256: "i256",
 }
 
 
@@ -201,6 +218,114 @@ class SignerTag:
         pass
 
 
+@dataclass(frozen=True, slots=True)
+class I8Tag:
+    value: int = 0
+
+    def variant(self) -> int:
+        return TypeTagVariant.I8
+
+    def __str__(self) -> str:
+        return str(self.value)
+
+    @classmethod
+    def deserialize(cls, deserializer: Deserializer) -> I8Tag:
+        return cls(deserializer.i8())
+
+    def serialize(self, serializer: Serializer) -> None:
+        serializer.i8(self.value)
+
+
+@dataclass(frozen=True, slots=True)
+class I16Tag:
+    value: int = 0
+
+    def variant(self) -> int:
+        return TypeTagVariant.I16
+
+    def __str__(self) -> str:
+        return str(self.value)
+
+    @classmethod
+    def deserialize(cls, deserializer: Deserializer) -> I16Tag:
+        return cls(deserializer.i16())
+
+    def serialize(self, serializer: Serializer) -> None:
+        serializer.i16(self.value)
+
+
+@dataclass(frozen=True, slots=True)
+class I32Tag:
+    value: int = 0
+
+    def variant(self) -> int:
+        return TypeTagVariant.I32
+
+    def __str__(self) -> str:
+        return str(self.value)
+
+    @classmethod
+    def deserialize(cls, deserializer: Deserializer) -> I32Tag:
+        return cls(deserializer.i32())
+
+    def serialize(self, serializer: Serializer) -> None:
+        serializer.i32(self.value)
+
+
+@dataclass(frozen=True, slots=True)
+class I64Tag:
+    value: int = 0
+
+    def variant(self) -> int:
+        return TypeTagVariant.I64
+
+    def __str__(self) -> str:
+        return str(self.value)
+
+    @classmethod
+    def deserialize(cls, deserializer: Deserializer) -> I64Tag:
+        return cls(deserializer.i64())
+
+    def serialize(self, serializer: Serializer) -> None:
+        serializer.i64(self.value)
+
+
+@dataclass(frozen=True, slots=True)
+class I128Tag:
+    value: int = 0
+
+    def variant(self) -> int:
+        return TypeTagVariant.I128
+
+    def __str__(self) -> str:
+        return str(self.value)
+
+    @classmethod
+    def deserialize(cls, deserializer: Deserializer) -> I128Tag:
+        return cls(deserializer.i128())
+
+    def serialize(self, serializer: Serializer) -> None:
+        serializer.i128(self.value)
+
+
+@dataclass(frozen=True, slots=True)
+class I256Tag:
+    value: int = 0
+
+    def variant(self) -> int:
+        return TypeTagVariant.I256
+
+    def __str__(self) -> str:
+        return str(self.value)
+
+    @classmethod
+    def deserialize(cls, deserializer: Deserializer) -> I256Tag:
+        return cls(deserializer.i256())
+
+    def serialize(self, serializer: Serializer) -> None:
+        serializer.i256(self.value)
+
+
 # --- StructTag ---
 
 
@@ -233,12 +358,13 @@ class StructTag:
 
     @classmethod
     def from_str(cls, type_tag: str) -> StructTag:
-        tags, _ = _parse_type_tags(type_tag, 0)
-        if not tags:  # pragma: no cover — parser always appends via _make_struct_tag
-            raise InvalidTypeTagError(f"Cannot parse type tag: {type_tag}")
-        inner = tags[0].value
-        if not isinstance(inner, StructTag):  # pragma: no cover — parser only creates StructTags
-            raise InvalidTypeTagError(f"Expected StructTag, got {type(inner).__name__}")
+        """Parse ``address::module::name<...>``.
+
+        Raises :class:`InvalidTypeTagError` on malformed input or a non-struct type.
+        """
+        inner = TypeTag.from_str(type_tag).value
+        if not isinstance(inner, StructTag):
+            raise InvalidTypeTagError(f"Invalid struct tag format: {type_tag!r} is not a struct")
         return inner
 
     @classmethod
@@ -294,6 +420,12 @@ class TypeTag:
         | U256Tag
         | AccountAddressTag
         | SignerTag
+        | I8Tag
+        | I16Tag
+        | I32Tag
+        | I64Tag
+        | I128Tag
+        | I256Tag
         | VectorTag
         | StructTag
     )
@@ -342,6 +474,18 @@ class TypeTag:
                 return cls(AccountAddressTag(AccountAddress(b"\x00" * 32)))
             case TypeTagVariant.SIGNER:
                 return cls(SignerTag())
+            case TypeTagVariant.I8:
+                return cls(I8Tag())
+            case TypeTagVariant.I16:
+                return cls(I16Tag())
+            case TypeTagVariant.I32:
+                return cls(I32Tag())
+            case TypeTagVariant.I64:
+                return cls(I64Tag())
+            case TypeTagVariant.I128:
+                return cls(I128Tag())
+            case TypeTagVariant.I256:
+                return cls(I256Tag())
             # Composite variants do have inner BCS data.
             case TypeTagVariant.VECTOR:
                 return cls(VectorTag.deserialize(deserializer))
@@ -362,16 +506,20 @@ class TypeTag:
         """Parse a Move type-tag string into a :class:`TypeTag`.
 
         Supports:
-            * primitives: ``bool``, ``u8`` … ``u256``, ``address``, ``signer``
+            * primitives: ``bool``, ``u8`` … ``u256``, ``i8`` … ``i256``, ``address``, ``signer``
             * vectors: ``vector<inner>``
             * structs: ``addr::module::name<...>``
 
         Raises :class:`InvalidTypeTagError` on malformed input.
         """
-        tags, _ = _parse_type_tags(type_tag, 0)
-        if len(tags) != 1:
-            raise InvalidTypeTagError(f"Expected exactly one type tag, got {len(tags)}")
-        return tags[0]
+        tag, index = _parse_type_tag(type_tag, 0)
+        if index != len(type_tag):
+            if type_tag[index] == ",":
+                raise InvalidTypeTagError(f"Expected exactly one type tag, got {type_tag!r}")
+            raise InvalidTypeTagError(
+                f"Unexpected {type_tag[index]!r} at position {index} in type tag {type_tag!r}"
+            )
+        return tag
 
 
 # --- Parser for string representation ---
@@ -402,51 +550,63 @@ def _primitive_tag(name: str) -> TypeTag | None:
             return TypeTag(AccountAddressTag(AccountAddress(b"\x00" * 32)))
         case "signer":
             return TypeTag(SignerTag())
+        case "i8":
+            return TypeTag(I8Tag())
+        case "i16":
+            return TypeTag(I16Tag())
+        case "i32":
+            return TypeTag(I32Tag())
+        case "i64":
+            return TypeTag(I64Tag())
+        case "i128":
+            return TypeTag(I128Tag())
+        case "i256":
+            return TypeTag(I256Tag())
         case _:
             return None
 
 
-def _parse_type_tags(type_tag: str, index: int) -> tuple[list[TypeTag], int]:
-    """Recursively parse comma-separated tags (struct, primitive, or vector)."""
-    name = ""
-    tags: list[TypeTag] = []
-    inner_tags: list[TypeTag] = []
-    saw_generics = False
-
-    while index < len(type_tag):
-        letter = type_tag[index]
+def _skip_whitespace(type_tag: str, index: int) -> int:
+    while index < len(type_tag) and type_tag[index].isspace():
         index += 1
+    return index
 
-        if letter == " ":
-            continue
-        elif letter == "<":
-            # Reject a second generic argument list on the same token, e.g.
-            # ``vector<u8><u16>``. Without this guard the second list would
-            # silently overwrite ``inner_tags`` and yield an incorrect tag.
-            if saw_generics:
+
+def _parse_type_tag(type_tag: str, index: int) -> tuple[TypeTag, int]:
+    """Parse one tag at ``index``; return it and the index of the next non-space character.
+
+    Whitespace is allowed around a tag and its generic arguments, never inside a name.
+    """
+    start = index = _skip_whitespace(type_tag, index)
+    while index < len(type_tag) and type_tag[index] not in "<>," and not type_tag[index].isspace():
+        index += 1
+    name = type_tag[start:index]
+    index = _skip_whitespace(type_tag, index)
+
+    type_args: list[TypeTag] = []
+    if index < len(type_tag) and type_tag[index] == "<":
+        while True:
+            type_arg, index = _parse_type_tag(type_tag, index + 1)
+            type_args.append(type_arg)
+            if index == len(type_tag):
+                raise InvalidTypeTagError(f"Missing '>' in type tag {type_tag!r}")
+            if type_tag[index] == ">":
+                break
+            if type_tag[index] != ",":
                 raise InvalidTypeTagError(
-                    f"Unexpected '<' in type tag: a token may have at most one "
-                    f"generic argument list, got {type_tag!r}"
+                    f"Unexpected {type_tag[index]!r} at position {index} in type tag {type_tag!r}"
                 )
-            inner_tags, index = _parse_type_tags(type_tag, index)
-            saw_generics = True
-        elif letter == ",":
-            tags.append(_make_tag(name, inner_tags))
-            name = ""
-            inner_tags = []
-            saw_generics = False
-        elif letter == ">":
-            break
-        else:
-            name += letter
-
-    tags.append(_make_tag(name, inner_tags))
-    return tags, index
+        index = _skip_whitespace(type_tag, index + 1)
+        if index < len(type_tag) and type_tag[index] == "<":
+            raise InvalidTypeTagError(
+                f"Unexpected '<' in type tag: a token may have at most one "
+                f"generic argument list, got {type_tag!r}"
+            )
+    return _make_tag(name, type_args), index
 
 
 def _make_tag(name: str, inner_tags: list[TypeTag]) -> TypeTag:
     """Resolve a parsed token into a primitive, vector, or struct tag."""
-    name = name.strip()
     if name == "vector":
         if len(inner_tags) != 1:
             raise InvalidTypeTagError(
@@ -463,11 +623,15 @@ def _make_tag(name: str, inner_tags: list[TypeTag]) -> TypeTag:
 
 def _make_struct_tag(name: str, inner_tags: list[TypeTag]) -> TypeTag:
     parts = name.split("::")
-    if len(parts) != 3 or not all(parts):
-        raise InvalidTypeTagError(f"Invalid struct tag format: {name}")
+    if len(parts) != 3 or not all(_IDENTIFIER.fullmatch(part) for part in parts[1:]):
+        raise InvalidTypeTagError(f"Invalid struct tag format: {name!r}")
+    try:
+        address = AccountAddress.from_str_relaxed(parts[0])
+    except InvalidAddressError as exc:
+        raise InvalidTypeTagError(f"Invalid address in type tag {name!r}: {exc}") from exc
     return TypeTag(
         StructTag(
-            AccountAddress.from_str_relaxed(parts[0]),
+            address,
             parts[1],
             parts[2],
             inner_tags,
