@@ -20,7 +20,7 @@ import json
 import os
 import tempfile
 import unittest
-from typing import Callable
+from typing import Callable, List, cast
 from unittest import mock
 
 import httpx
@@ -63,7 +63,9 @@ from .bcs import Deserializer, Serializer
 from .cli import key_value
 from .errors import InvalidTypeError
 from .package_publisher import (
+    LARGE_PACKAGES_ADDRESSES,
     MAX_TRANSACTION_SIZE,
+    MODULE_ADDRESS,
     OBJECT_CODE_DEPLOYMENT_DOMAIN_SEPARATOR,
     PackagePublisher,
     PublishMode,
@@ -1372,10 +1374,14 @@ class PackagePublisherSubmitTests(unittest.TestCase):
     def setUp(self) -> None:
         self.sk = ed25519.PrivateKey.random()
         self.account = Account(AccountAddress.from_key(self.sk.public_key()), self.sk)
+        self.submitted: List[RawTransaction] = []
+        self.large_packages = {str(LARGE_PACKAGES_ADDRESSES[1]): self.FRAMEWORK_FUNCTIONS}
 
     def _client(self):
         def handler(req: httpx.Request) -> httpx.Response:
             if req.method == "POST" and req.url.path.endswith("/transactions"):
+                txn = SignedTransaction.deserialize(Deserializer(req.content)).transaction
+                self.submitted.append(cast(RawTransaction, txn))
                 return httpx.Response(202, json={"hash": "0xpub"})
             if "/accounts/" in req.url.path and req.url.path.endswith(
                 "/transactions/by_hash/0xpub"
@@ -1383,6 +1389,12 @@ class PackagePublisherSubmitTests(unittest.TestCase):
                 return httpx.Response(200, json={"type": "user_transaction", "success": True})
             if "/transactions/by_hash/" in req.url.path:
                 return httpx.Response(200, json={"type": "user_transaction", "success": True})
+            if "/module/large_packages" in req.url.path:
+                for address, functions in self.large_packages.items():
+                    if f"/accounts/{address}/" in req.url.path:
+                        exposed = [{"name": name, "is_entry": True} for name in functions]
+                        return httpx.Response(200, json={"abi": {"exposed_functions": exposed}})
+                return httpx.Response(404, text="module_not_found")
             if "/accounts/" in req.url.path:
                 return httpx.Response(200, json={"sequence_number": "0"})
             return httpx.Response(200, json={"chain_id": 4})
@@ -1390,6 +1402,14 @@ class PackagePublisherSubmitTests(unittest.TestCase):
         rest = _build_rest_client(handler)
         rest._chain_id = 4
         return PackagePublisher(rest), rest
+
+    LEGACY_FUNCTIONS = ("stage_code",)
+    FRAMEWORK_FUNCTIONS = (
+        "stage_code_chunk",
+        "stage_code_chunk_and_publish_to_account",
+        "stage_code_chunk_and_publish_to_object",
+        "stage_code_chunk_and_upgrade_object_code",
+    )
 
     def test_publish_package_submits(self):
         pub, c = self._client()
@@ -1433,6 +1453,117 @@ class PackagePublisherSubmitTests(unittest.TestCase):
         self.assertGreaterEqual(len(hashes), 2)
         self.assertEqual(hashes[0], "0xpub")
         _run(c.close())
+
+    def _publish_chunked(self, mode, modules=(b"\xff" * MAX_TRANSACTION_SIZE,), **kwargs):
+        pub, c = self._client()
+        try:
+            return _run(
+                pub.chunked_package_publish(
+                    self.account, b"meta", list(modules), publish_mode=mode, **kwargs
+                )
+            )
+        finally:
+            _run(c.close())
+
+    def _submitted_functions(self):
+        return [
+            (str(txn.payload.value.module), txn.payload.value.function) for txn in self.submitted
+        ]
+
+    def _padded(self, address: AccountAddress) -> bytes:
+        # Fills one transaction, so the metadata needs another.
+        return address.address.ljust(MAX_TRANSACTION_SIZE, b"\xff")
+
+    def test_chunked_account_deploy_finds_the_framework_module(self):
+        for address in LARGE_PACKAGES_ADDRESSES:
+            self.submitted = []
+            self.large_packages = {str(address): self.FRAMEWORK_FUNCTIONS}
+            self._publish_chunked(PublishMode.ACCOUNT_DEPLOY)
+            module = f"{address}::large_packages"
+            self.assertEqual(
+                self._submitted_functions(),
+                [
+                    (module, "stage_code_chunk"),
+                    (module, "stage_code_chunk_and_publish_to_account"),
+                ],
+            )
+            self.assertEqual(len(self.submitted[-1].payload.value.args), 3)
+            self.assertEqual([txn.sequence_number for txn in self.submitted], [0, 1])
+
+    def test_chunked_object_deploy(self):
+        # Two transactions: the object address comes from the sequence number of the second.
+        address = PackagePublisher.create_object_deployment_address(self.account.address(), 2)
+        self._publish_chunked(PublishMode.OBJECT_DEPLOY, [self._padded(address)])
+        self.assertEqual(
+            self._submitted_functions()[-1][1], "stage_code_chunk_and_publish_to_object"
+        )
+        pub, c = self._client()
+        self.assertEqual(_run(pub.derive_object_address(self.account.address(), 2)), address)
+        _run(c.close())
+
+    def test_chunked_object_deploy_checks_the_address_before_staging(self):
+        # The address for a deployment that takes a single transaction.
+        wrong = PackagePublisher.create_object_deployment_address(self.account.address(), 1)
+        expected = PackagePublisher.create_object_deployment_address(self.account.address(), 2)
+        with self.assertRaisesRegex(ValueError, str(expected)):
+            self._publish_chunked(PublishMode.OBJECT_DEPLOY, [self._padded(wrong)])
+        self.assertEqual(self.submitted, [])
+
+    def test_chunked_object_upgrade(self):
+        code_object = AccountAddress.from_str_relaxed("0xc0de")
+        self._publish_chunked(
+            PublishMode.OBJECT_UPGRADE, [self._padded(code_object)], code_object=code_object
+        )
+        publish = self.submitted[-1].payload.value
+        self.assertEqual(publish.function, "stage_code_chunk_and_upgrade_object_code")
+        self.assertEqual(publish.args[3], code_object.address)
+
+    def test_chunked_object_upgrade_requires_code_object(self):
+        with self.assertRaisesRegex(ValueError, "code_object"):
+            self._publish_chunked(PublishMode.OBJECT_UPGRADE)
+        self.assertEqual(self.submitted, [])
+
+    def test_chunked_publish_with_the_original_module(self):
+        self.large_packages = {str(MODULE_ADDRESS): self.LEGACY_FUNCTIONS}
+        self._publish_chunked(PublishMode.ACCOUNT_DEPLOY, large_package_address=MODULE_ADDRESS)
+        module = f"{MODULE_ADDRESS}::large_packages"
+        self.assertEqual(self._submitted_functions(), [(module, "stage_code")] * 2)
+
+        self.submitted = []
+        with self.assertRaisesRegex(ValueError, "does not support OBJECT_DEPLOY"):
+            self._publish_chunked(PublishMode.OBJECT_DEPLOY, large_package_address=MODULE_ADDRESS)
+        self.assertEqual(self.submitted, [])
+
+    def test_chunked_publish_without_a_module(self):
+        self.large_packages = {}
+        with self.assertRaisesRegex(ValueError, "No large_packages module"):
+            self._publish_chunked(PublishMode.ACCOUNT_DEPLOY)
+        self.assertEqual(self.submitted, [])
+
+    def test_large_package_in_path_passes_the_code_object(self):
+        code_object = AccountAddress.from_str_relaxed("0xc0de")
+        with tempfile.TemporaryDirectory() as tmp:
+            build = os.path.join(tmp, "build", "demo")
+            os.makedirs(os.path.join(build, "bytecode_modules"))
+            with open(os.path.join(tmp, "Move.toml"), "wb") as f:
+                f.write(b'[package]\nname = "demo"\n')
+            with open(os.path.join(build, "package-metadata.bcs"), "wb") as f:
+                f.write(b"meta")
+            with open(os.path.join(build, "bytecode_modules", "m.mv"), "wb") as f:
+                f.write(self._padded(code_object))
+            pub, c = self._client()
+            _run(
+                pub.publish_package_in_path(
+                    self.account,
+                    tmp,
+                    publish_mode=PublishMode.OBJECT_UPGRADE,
+                    code_object=code_object,
+                )
+            )
+            _run(c.close())
+        self.assertEqual(
+            self._submitted_functions()[-1][1], "stage_code_chunk_and_upgrade_object_code"
+        )
 
 
 class CliWrapperTests(unittest.TestCase):

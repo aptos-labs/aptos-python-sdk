@@ -13,13 +13,14 @@ import asyncio
 import dataclasses
 import os
 import sys
+from typing import Optional
 
 import aptos_sdk.cli as aptos_sdk_cli
 from aptos_sdk.account import Account
 from aptos_sdk.account_address import AccountAddress
 from aptos_sdk.aptos_cli_wrapper import AptosCLIWrapper
 from aptos_sdk.async_client import FaucetClient, RestClient
-from aptos_sdk.package_publisher import MODULE_ADDRESS, PackagePublisher
+from aptos_sdk.package_publisher import PackagePublisher
 
 from .common import (
     APTOS_CORE_PATH,
@@ -48,7 +49,7 @@ async def publish_large_packages(large_packages_dir) -> AccountAddress:
 
 async def main(
     large_package_example_dir,
-    large_packages_account: AccountAddress = MODULE_ADDRESS,
+    large_packages_account: Optional[AccountAddress] = None,
 ):
     rest_client = RestClient(NODE_URL, client_config=LARGE_PACKAGE_CLIENT_CONFIG)
     faucet_client = FaucetClient(FAUCET_URL, rest_client, FAUCET_AUTH_TOKEN)
