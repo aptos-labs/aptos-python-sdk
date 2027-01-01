@@ -223,15 +223,11 @@ class TypeTagTests(unittest.TestCase):
         self.assertEqual(tag, round)
         self.assertNotEqual(tag, "x")
 
-    def test_signer_and_vector_unimplemented(self):
-        ser = Serializer()
-        ser.uleb128(TypeTag.SIGNER)
-        with self.assertRaises(NotImplementedError):
-            TypeTag.deserialize(Deserializer(ser.output()))
-        ser = Serializer()
-        ser.uleb128(TypeTag.VECTOR)
-        with self.assertRaises(NotImplementedError):
-            TypeTag.deserialize(Deserializer(ser.output()))
+    def test_signer_and_vector(self):
+        signer = TypeTag.deserialize(Deserializer(bytes([TypeTag.SIGNER])))
+        self.assertEqual(str(signer), "signer")
+        vector = TypeTag.deserialize(Deserializer(bytes([TypeTag.VECTOR, TypeTag.U8])))
+        self.assertEqual(str(vector), "vector<u8>")
 
 
 class AsymmetricCryptoWrapperTests(unittest.TestCase):

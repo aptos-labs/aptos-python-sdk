@@ -34,6 +34,10 @@ class InvalidTypeError(AptosSDKError):
     """Raised when an unexpected or unsupported type variant is encountered."""
 
 
+class InvalidTypeTagError(InvalidTypeError, ValueError):
+    """Raised when a type tag string or encoding is malformed."""
+
+
 class TransactionTooLargeError(AptosSDKError, ValueError):
     """Raised before signing when a signed transaction could never fit the size limit.
 
