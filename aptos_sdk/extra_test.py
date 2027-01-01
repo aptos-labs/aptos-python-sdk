@@ -18,7 +18,10 @@ from __future__ import annotations
 import asyncio
 import json
 import os
+import subprocess
+import sys
 import tempfile
+import threading
 import time
 import unittest
 from typing import Callable, List, cast
@@ -26,9 +29,10 @@ from unittest import mock
 
 import httpx
 
-from . import asymmetric_crypto_wrapper, ed25519, secp256k1_ecdsa
+from . import aptos_cli_wrapper, asymmetric_crypto_wrapper, ed25519, secp256k1_ecdsa
 from .account import Account
 from .account_address import AccountAddress
+from .aptos_cli_wrapper import AptosInstance
 from .aptos_token_client import (
     AptosTokenClient,
     Collection,
@@ -55,6 +59,7 @@ from .async_client import (
     TransactionTimeout,
 )
 from .authenticator import (
+    AccountAuthenticator,
     Authenticator,
     Ed25519Authenticator,
     FeePayerAuthenticator,
@@ -63,7 +68,7 @@ from .authenticator import (
 )
 from .bcs import Deserializer, Serializer
 from .cli import key_value
-from .errors import InvalidTypeError
+from .errors import DeserializationError, InvalidTypeError
 from .package_publisher import (
     LARGE_PACKAGES_ADDRESSES,
     MAX_TRANSACTION_SIZE,
@@ -1285,6 +1290,22 @@ class AccountAuthenticatorTests(unittest.TestCase):
         )
         self.assertEqual(ma.secondary_addresses(), [addr])
 
+    def test_mismatched_secondary_signer_counts(self):
+        sk = ed25519.PrivateKey.random()
+        auth = AccountAuthenticator(Ed25519Authenticator(sk.public_key(), sk.sign(b"x")))
+        address = AccountAddress.from_str_relaxed("0x1")
+        for cls in (MultiAgentAuthenticator, FeePayerAuthenticator):
+            for addresses, authenticators in ((2, 1), (1, 2), (0, 1)):
+                ser = Serializer()
+                ser.struct(auth)
+                ser.sequence([address] * addresses, Serializer.struct)
+                ser.sequence([auth] * authenticators, Serializer.struct)
+                if cls is FeePayerAuthenticator:
+                    ser.struct(address)
+                    ser.struct(auth)
+                with self.assertRaises(DeserializationError):
+                    cls.deserialize(Deserializer(ser.output()))
+
 
 class AccountStoreLoadTests(unittest.TestCase):
     def test_account_store_then_load_round_trip(self):
@@ -1884,6 +1905,58 @@ class CliWrapperTests(unittest.TestCase):
             run_mock.return_value = mock.Mock(returncode=0)
             AptosCLIWrapper.test_package("/x", {})
             run_mock.assert_called_once()
+
+
+class AptosInstanceTests(unittest.TestCase):
+    def _instance(self, script: str) -> AptosInstance:
+        process = subprocess.Popen(
+            [sys.executable, "-c", script],
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+            text=True,
+        )
+        instance = AptosInstance(process, tempfile.TemporaryDirectory())
+        self.addCleanup(instance.stop)
+        return instance
+
+    def _wait_until(self, condition):
+        deadline = time.monotonic() + 10
+        while not condition():
+            self.assertLess(time.monotonic(), deadline)
+            time.sleep(0.01)
+
+    def test_output_readers_stop_at_end_of_file(self):
+        before = set(threading.enumerate())
+        instance = self._instance("print('ready')")
+        self._wait_until(lambda: not set(threading.enumerate()) - before)
+        self.assertEqual(instance.output(), ["ready\n"])
+
+    def test_exited_node_is_stopped(self):
+        instance = self._instance("")
+        self._wait_until(instance.is_stopped)
+        self.assertFalse(_run(instance.wait_until_operational()))
+
+    def test_start_uses_the_temporary_directory(self):
+        with (
+            mock.patch.object(subprocess, "Popen") as popen,
+            mock.patch.object(AptosInstance, "__init__", return_value=None) as init,
+            mock.patch.object(AptosInstance, "__del__", create=True),
+        ):
+            AptosInstance.start()
+        args = popen.call_args.args[0]
+        temp_dir = init.call_args.args[1]
+        self.addCleanup(temp_dir.cleanup)
+        self.assertEqual(args[args.index("--test-dir") + 1], temp_dir.name)
+
+    def test_health_check_queries_the_faucet(self):
+        instance = self._instance("")
+        with (
+            mock.patch.object(RestClient, "chain_id", mock.AsyncMock(return_value=4)),
+            mock.patch.object(aptos_cli_wrapper, "FaucetClient") as faucet,
+        ):
+            faucet.return_value.healthy = mock.AsyncMock(return_value=True)
+            self.assertTrue(_run(instance.is_operational()))
+        self.assertEqual(faucet.call_args.args[0], "http://127.0.0.1:8081")
 
 
 class CliMainTests(unittest.TestCase):

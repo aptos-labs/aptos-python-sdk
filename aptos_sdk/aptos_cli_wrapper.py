@@ -96,7 +96,7 @@ class MissingCLIError(Exception):
     """The CLI was not found in the expected path."""
 
     def __init__(self):
-        super().__init__("The CLI was not found in the expected path, {DEFAULT_BINARY}")
+        super().__init__(f"The CLI was not found in the expected path, {DEFAULT_BINARY}")
 
 
 class CLIError(Exception):
@@ -134,7 +134,7 @@ class AptosInstance:
         self._error = []
 
         def queue_lines(pipe, target):
-            for line in iter(pipe.readline, b""):
+            for line in iter(pipe.readline, ""):
                 if line == "":
                     continue
                 target.append(line)
@@ -156,7 +156,7 @@ class AptosInstance:
             "node",
             "run-local-testnet",
             "--test-dir",
-            str(temp_dir),
+            temp_dir.name,
             "--with-faucet",
             "--force-restart",
             "--assume-yes",
@@ -186,11 +186,11 @@ class AptosInstance:
             await asyncio.sleep(0.1)
             operational = await self.is_operational()
             last = time.time()
-        return not self.is_stopped()
+        return operational and not self.is_stopped()
 
     async def is_operational(self) -> bool:
         rest_client = RestClient(LOCAL_NODE)
-        faucet_client = FaucetClient(LOCAL_NODE, rest_client)
+        faucet_client = FaucetClient(LOCAL_FAUCET, rest_client)
 
         try:
             await rest_client.chain_id()
@@ -201,4 +201,4 @@ class AptosInstance:
             await rest_client.close()
 
     def is_stopped(self) -> bool:
-        return self._node_runner.returncode is not None
+        return self._node_runner.poll() is not None

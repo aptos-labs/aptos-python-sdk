@@ -10,7 +10,7 @@ from typing import List
 from . import asymmetric_crypto, asymmetric_crypto_wrapper, ed25519, secp256k1_ecdsa
 from .account_address import AccountAddress
 from .bcs import Deserializer, Serializer
-from .errors import InvalidTypeError
+from .errors import DeserializationError, InvalidTypeError
 
 
 class Authenticator:
@@ -177,6 +177,17 @@ class Ed25519Authenticator:
         serializer.struct(self.signature)
 
 
+def _pair_secondary_signers(
+    addresses: List[AccountAddress], authenticators: List[AccountAuthenticator]
+) -> List[typing.Tuple[AccountAddress, AccountAuthenticator]]:
+    if len(addresses) != len(authenticators):
+        raise DeserializationError(
+            f"Got {len(addresses)} secondary signer address(es) but "
+            f"{len(authenticators)} authenticator(s)"
+        )
+    return list(zip(addresses, authenticators))
+
+
 class FeePayerAuthenticator:
     sender: AccountAuthenticator
     secondary_signers: List[typing.Tuple[AccountAddress, AccountAuthenticator]]
@@ -226,7 +237,7 @@ class FeePayerAuthenticator:
         fee_payer_authenticator = deserializer.struct(AccountAuthenticator)
         return cls(
             sender,
-            list(zip(secondary_addresses, secondary_authenticators)),
+            _pair_secondary_signers(secondary_addresses, secondary_authenticators),
             (fee_payer_address, fee_payer_authenticator),
         )
 
@@ -268,7 +279,7 @@ class MultiAgentAuthenticator:
         sender = deserializer.struct(AccountAuthenticator)
         secondary_addresses = deserializer.sequence(AccountAddress.deserialize)
         secondary_authenticators = deserializer.sequence(AccountAuthenticator.deserialize)
-        return cls(sender, list(zip(secondary_addresses, secondary_authenticators)))
+        return cls(sender, _pair_secondary_signers(secondary_addresses, secondary_authenticators))
 
     def serialize(self, serializer: Serializer):
         serializer.struct(self.sender)
