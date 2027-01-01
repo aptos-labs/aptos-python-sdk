@@ -167,7 +167,9 @@ class MultiPublicKey(asymmetric_crypto.PublicKey):
 
     @classmethod
     def from_crypto_bytes(cls, indata: bytes) -> MultiPublicKey:
-        total_keys = int(len(indata) / PublicKey.LENGTH)
+        total_keys, remainder = divmod(len(indata), PublicKey.LENGTH)
+        if remainder != 1:
+            raise InvalidKeyError("Length mismatch")
         keys: List[PublicKey] = []
         for idx in range(total_keys):
             start = idx * PublicKey.LENGTH
@@ -234,10 +236,15 @@ class MultiSignature(asymmetric_crypto.Signature):
     BITMAP_NUM_OF_BYTES: int = 4
 
     def __init__(self, signatures: List[Tuple[int, Signature]]):
-        for signature in signatures:
-            if signature[0] >= self.BITMAP_NUM_OF_BYTES * 8:
-                raise ValueError("bitmap value exceeds maximum value")
-        self.signatures = signatures
+        """Signatures are paired with the index of their key, and are sorted by it."""
+        indices = [index for index, _ in signatures]
+        if any(index >= self.BITMAP_NUM_OF_BYTES * 8 for index in indices):
+            raise ValueError("bitmap value exceeds maximum value")
+        if any(index < 0 for index in indices):
+            raise ValueError("signer index must not be negative")
+        if len(set(indices)) != len(indices):
+            raise ValueError("signer indices must be unique")
+        self.signatures = sorted(signatures, key=lambda signature: signature[0])
 
     def __eq__(self, other: object):
         if not isinstance(other, MultiSignature):
@@ -253,11 +260,18 @@ class MultiSignature(asymmetric_crypto.Signature):
         public_key: MultiPublicKey,
         signatures_map: List[Tuple[PublicKey, Signature]],
     ) -> MultiSignature:
-        signatures = []
-
-        for entry in signatures_map:
-            signatures.append((public_key.keys.index(entry[0]), entry[1]))
-        return cls(signatures)
+        """
+        Compose the signatures of several keys. Exactly as many as the threshold are kept, those with
+        the lowest key indices; fewer are rejected.
+        """
+        signatures = cls(
+            [(public_key.keys.index(key), signature) for key, signature in signatures_map]
+        ).signatures
+        if len(signatures) < public_key.threshold:
+            raise ValueError(
+                f"Need {public_key.threshold} signatures to meet the threshold, got {len(signatures)}"
+            )
+        return cls(signatures[: public_key.threshold])
 
     @classmethod
     def deserialize(cls, deserializer: Deserializer) -> MultiSignature:
@@ -267,6 +281,8 @@ class MultiSignature(asymmetric_crypto.Signature):
             raise ValueError("MultiSignature length is invalid")
 
         bitmap = int.from_bytes(signature_bytes[-4:], "big")
+        if bitmap.bit_count() != count:
+            raise ValueError("MultiSignature bitmap does not match the number of signatures")
 
         current = 0
         position = 0
@@ -441,3 +457,47 @@ class Test(unittest.TestCase):
         # Verify failure for initializing from bytes with large threshold.
         with self.assertRaisesRegex(ValueError, "Threshold must be between 1 and 4."):
             MultiPublicKey.from_bytes(MultiPublicKey(keys[0:4], 5).to_bytes())
+
+    def _three_signers(self, threshold: int):
+        keys = [PrivateKey.random() for _ in range(3)]
+        public_key = MultiPublicKey([key.public_key() for key in keys], threshold)
+        return public_key, [(key.public_key(), key.sign(b"multisig")) for key in keys]
+
+    def test_multisig_signatures_are_ordered_by_index(self):
+        public_key, signed = self._three_signers(2)
+        forward = MultiSignature.from_key_map(public_key, [signed[0], signed[2]])
+        reverse = MultiSignature.from_key_map(public_key, [signed[2], signed[0]])
+        self.assertEqual(reverse.to_bytes(), forward.to_bytes())
+        self.assertEqual(reverse.to_bytes()[-4:], bytes([0b10100000, 0, 0, 0]))
+        decoded = MultiSignature.from_bytes(reverse.to_bytes())
+        self.assertTrue(public_key.verify(b"multisig", decoded))
+
+    def test_multisig_keeps_exactly_the_threshold(self):
+        public_key, signed = self._three_signers(2)
+        signature = MultiSignature.from_key_map(public_key, signed[::-1])
+        self.assertEqual([index for index, _ in signature.signatures], [0, 1])
+        with self.assertRaisesRegex(ValueError, "threshold"):
+            MultiSignature.from_key_map(public_key, signed[:1])
+
+    def test_multisig_rejects_bad_indices(self):
+        _, signed = self._three_signers(2)
+        signature = signed[0][1]
+        for indices in ([0, 0], [-1], [32]):
+            with self.assertRaises(ValueError):
+                MultiSignature([(index, signature) for index in indices])
+
+    def test_multisig_rejects_mismatched_bitmap(self):
+        _, signed = self._three_signers(2)
+        for bitmap in (0, 0b11 << 30, 0xFFFFFFFF):
+            ser = Serializer()
+            ser.to_bytes(signed[0][1].data() + bitmap.to_bytes(4, "big"))
+            with self.assertRaises(ValueError):
+                MultiSignature.from_bytes(ser.output())
+
+    def test_multi_public_key_rejects_bad_length(self):
+        public_key, _ = self._three_signers(1)
+        data = public_key.to_crypto_bytes()
+        self.assertEqual(MultiPublicKey.from_crypto_bytes(data).keys, public_key.keys)
+        for malformed in (b"", data[:-1], data[:-1] + bytes([0]) + data[-1:]):
+            with self.assertRaises(InvalidKeyError):
+                MultiPublicKey.from_crypto_bytes(malformed)
